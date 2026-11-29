@@ -19,7 +19,7 @@ export interface LLMSpecTool {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  executor?: (args: Record<string, unknown>) => Promise<unknown> | unknown; // optional actual function
+  executor?: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown> | unknown; // optional actual function with cancellation support
 }
 
 export interface ToolExecutor {
