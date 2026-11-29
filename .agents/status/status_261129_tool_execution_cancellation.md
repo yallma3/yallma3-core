@@ -40,5 +40,5 @@
 | **Phase 1** | Contract & Centralized Tool Execution Runner | ✅ Complete |
 | **Phase 2** | Refactor All 7 LLM Providers in `LLMProvider.ts` | ⏳ Pending |
 | **Phase 3** | Wire Cooperative Cancellation to MCP & Workflow Tools | ⏳ Pending |
-| **Phase 4** | Wire WebSocket User Abort into `MainAgentV1` & `AgentRuntime` | ⏳ Pending |
+| **Phase 4** | Wire WebSocket & OS Signals (`SIGINT`/`SIGTERM`) into `MainAgentV1`, `AgentRuntime` & Server Lifecycle | ⏳ Pending |
 | **Phase 5** | Regression Suite, Spec Synchronization & Indexing | ⏳ Pending |

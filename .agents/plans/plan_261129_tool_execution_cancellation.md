@@ -24,7 +24,7 @@ design_option_ref: ".agents/design-options/design-options_261129_tool_execution_
     - Create centralized `executeToolWithCancellation()` helper with per-tool 30s timeout, dual-signal linking (`parentSignal` + timeout), and guaranteed `clearTimeout` in `finally`.
     - Refactor all 7 LLM providers (`OpenAIProvider`, `ClaudeProvider`, `GeminiProvider`, `GroqProvider`, `OpenRouterProvider`, `OllamaProvider`, `DeepSeekProvider`) in `LLM/LLMProvider.ts` to use the centralized runner.
     - Wire `signal` into `Agent/Utls/ToolCallingHelper.ts` and `Agent/Utls/McpUtils.ts` (`executeMcpTool` and `workflowExecutor`).
-    - Connect WebSocket user abort via `MainAgentV1`'s `AbortController` into `AgentRuntime` and `generateText()`.
+    - Connect WebSocket user abort and OS termination signals (`SIGINT` / `SIGTERM`) via `MainAgentV1`'s `AbortController` and `index.ts` cleanup into `AgentRuntime` and `generateText()`.
     - Unit and integration tests covering timeout cancellation, user abort, MCP signal propagation, workflow `requestStop()`, and timer cleanup.
   - *Out of scope*:
     - Modifying external MCP server implementations.
@@ -37,7 +37,7 @@ design_option_ref: ".agents/design-options/design-options_261129_tool_execution_
 - [ ] All 7 LLM providers (`OpenAI`, `Claude`, `Gemini`, `Groq`, `OpenRouter`, `Ollama`, `DeepSeek`) exhibit identical timeout and error-handling behavior; `Claude`, `Gemini`, `Groq`, and `OpenRouter` no longer hang indefinitely on deadlocked tools.
 - [ ] MCP tool executions pass `signal` into `@modelcontextprotocol/sdk` (`client.callTool(..., { signal })`).
 - [ ] Workflow tool executions register `signal.addEventListener("abort", () => requestStop(workflowId))`.
-- [ ] When a WebSocket client sends `{ type: "abort_workspace" }`, `MainAgentV1`'s `AbortController` fires, immediately terminating active tool calls and LLM requests (<50ms).
+- [ ] When a WebSocket client sends `{ type: "abort_workspace" }` OR when the engine receives OS signals (`SIGINT` / `SIGTERM`), `MainAgentV1`'s `AbortController` fires and open MCP connections close, immediately terminating active tool calls, subprocesses, and LLM requests (<50ms).
 - [ ] Full regression suite passes with zero new type or lint errors.
 
 ---
@@ -108,24 +108,29 @@ design_option_ref: ".agents/design-options/design-options_261129_tool_execution_
 - **Verification Gate**: `npm run lint && npx vitest run tests/unit/agent/ToolCancellationPropagation.test.ts`
 - **Spec updates**: `system_agent.md`, `system_workflow.md`
 
-### Phase 4: Wire WebSocket User Abort into `MainAgentV1` & `AgentRuntime`
-- **Goal**: Enable end-to-end user cancellation from incoming WebSocket `"abort_workspace"` message down to running tools and LLM queries.
+### Phase 4: Wire WebSocket & OS Signals (SIGINT/SIGTERM) into `MainAgentV1`, `AgentRuntime` & Server Lifecycle
+- **Goal**: Enable end-to-end cancellation from both incoming WebSocket `"abort_workspace"` messages and operating system termination signals (`SIGINT` / `SIGTERM`) down to running tools and LLM queries.
 - **Risk**: Low
 - **Complexity**: Medium
 - **Tasks**:
   - [ ] In `Agent/Main/Versions/MainAgentV1.ts`:
     - Add `private abortController = new AbortController()`.
-    - In `abort()`: invoke `this.abortController.abort(new Error("USER_ABORTED"))` in addition to `this.aborted = true`.
+    - In `abort(reason?: string)`: invoke `this.abortController.abort(new Error(reason || "USER_ABORTED"))` in addition to `this.aborted = true`.
     - Pass `this.abortController.signal` to `Yallma3GenOneAgentRuntime`.
   - [ ] In `Agent/Agent.ts` (`Yallma3GenOneAgentRuntime`):
     - Add `setAbortSignal(signal: AbortSignal)` method or parameter.
     - Forward `signal` into `this.llm.generateText(prompt, this.abortSignal)`.
+  - [ ] In `Websocket/socket.ts`:
+    - Export `abortActiveExecution(reason?: string): void` allowing server lifecycle to abort active workspace runs.
+  - [ ] In `index.ts`:
+    - In `cleanup(signal: string)`: invoke `abortActiveExecution(signal)` and `await closeMcpConnections()` before `server.close()`, ensuring running tools, subprocesses, and MCP connections terminate immediately on `SIGINT` (Ctrl+C) and `SIGTERM` (container stop).
 - **Test Planning**:
   - Create `tests/unit/agent/MainAgentAbortSignal.test.ts`:
     - Call `agent.run()`, simulate tool execution, invoke `agent.abort()`, verify tool receives signal and aborts immediately.
     - Verify WebSocket dispatch in `Websocket/socket.ts` cleanly triggers `abort()` and returns `"workspace_aborted"`.
+    - Verify `abortActiveExecution()` terminates active workspace workloads and permits graceful server shutdown.
 - **Verification Gate**: `npm run lint && npx vitest run tests/unit/agent/`
-- **Spec updates**: `system_agent.md`, `system_websocket.md`
+- **Spec updates**: `system_agent.md`, `system_websocket.md`, `system_entry.md`
 
 ### Phase 5: Regression Suite, Spec Synchronization & Indexing
 - **Goal**: Verify full test suite passes, ensure zero lint/type regressions, and update documentation and spec index per Spec Update Plan.
