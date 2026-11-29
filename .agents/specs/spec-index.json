@@ -238,13 +238,11 @@
     "path": ".agents/specs/product.md",
     "topic": "Product Requirements - Reliability & Compatibility",
     "requirements": [
-      "R1",
       "R2",
       "R3",
       "R4"
     ],
     "status": {
-      "R1": "pending",
       "R2": "pending",
       "R3": "pending",
       "R4": "pending"
