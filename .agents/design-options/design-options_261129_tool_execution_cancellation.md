@@ -101,6 +101,8 @@ Currently, tool execution initiated by LLM providers during agent reasoning loop
    - Replace the divergent inline loops with calls to the shared runner, mapping the structured result into each provider's expected message format (e.g. OpenAI/Ollama `role: "tool"`, Claude `type: "tool_result"`, Gemini `functionResponse`).
 
 - **Pros**:
+  - **Clean Architectural Separation**: Keeps remote LLM API calls (`LLMRunner` / `callLLM`) cleanly decoupled from local tool execution (`ToolExecutionHelper`), connected solely via parent-child delegation and a shared `AbortSignal`.
+  - **Modular Extensibility**: Centralizing tool dispatch enables plugging in future capabilities (custom per-tool timeouts, automatic transient retries, tracing/diagnostics, argument validation) in a single middleware layer without touching any LLM provider.
   - **Eliminates Duplication**: Consolidates 7 divergent implementations into one rigorously tested runner.
   - **Zero Leakage**: Guarantees `clearTimeout` on all paths (success, error, or timeout).
   - **True Cooperative Cancellation**: Propagates cancellation directly into MCP SDK (`client.callTool(..., { signal })`) and workflows (`requestStop`).

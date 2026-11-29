@@ -17,6 +17,7 @@ design_option_ref: ".agents/design-options/design-options_261129_tool_execution_
   - [adr_261129_tool_execution_cancellation.md](file:///home/assem/work/yaLLMa3/yallma3-core/.agents/research/adr_261129_tool_execution_cancellation.md)
   - [design-options_261129_tool_execution_cancellation.md](file:///home/assem/work/yaLLMa3/yallma3-core/.agents/design-options/design-options_261129_tool_execution_cancellation.md)
 - **Design decision**: Selected Option A — Centralized Tool Execution Runner with `AbortSignal` Propagation and Resource Cleanup.
+- **Architectural Boundary**: Maintain clear separation between the **LLM API Wrapper** (`LLMRunner` / `callLLM`, handling AI model HTTP communication, health probes, and model fallbacks) and the **Tool Execution Pipeline** (`ToolExecutionHelper` / `executeToolWithCancellation`, handling local code execution, timeouts, MCP subprocesses, and nested workflows). The two layers interact strictly via a parent-child delegation protocol coordinated by a unified `AbortSignal`.
 - **Scope**:
   - *In scope*:
     - Update `LLMSpecTool` signature in `Models/Tool.ts` to accept optional `signal?: AbortSignal`.
