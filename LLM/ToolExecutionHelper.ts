@@ -69,8 +69,28 @@ export async function executeToolWithCancellation(
     parentSignal.addEventListener("abort", onParentAbort, { once: true });
   }
 
+  // Race the executor against the abort: even a signal-deaf, deadlocked executor
+  // cannot hold the pipeline hostage — abort wins and the caller gets a
+  // structured error instead of a hang.
+  const abortPromise = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      "abort",
+      () => {
+        reject(
+          controller.signal.reason instanceof Error
+            ? controller.signal.reason
+            : new Error("Tool execution aborted")
+        );
+      },
+      { once: true }
+    );
+  });
+
   try {
-    const result = await tool.executor(call.input, controller.signal);
+    const result = await Promise.race([
+      tool.executor(call.input, controller.signal),
+      abortPromise,
+    ]);
     return {
       success: true,
       result,

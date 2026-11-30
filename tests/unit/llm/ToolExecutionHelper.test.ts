@@ -158,6 +158,43 @@ describe("ToolExecutionHelper", () => {
     expect(tool.executor).not.toHaveBeenCalled();
   });
 
+  it("times out even when the executor is not signal-aware and never settles", async () => {
+    const stubbornTool: LLMSpecTool = {
+      type: "function",
+      name: "deadlock",
+      description: "Ignores signals and never settles",
+      parameters: {},
+      executor: () => new Promise(() => {}),
+    };
+
+    const outcome = await executeToolWithCancellation(stubbornTool, dummyCall, 50);
+
+    expect(outcome.success).toBe(false);
+    expect(outcome.error).toContain("Tool execution timeout");
+  });
+
+  it("returns a structured user-abort error even when the executor ignores the signal", async () => {
+    const parentController = new AbortController();
+    const stubbornTool: LLMSpecTool = {
+      type: "function",
+      name: "deadlock",
+      description: "Ignores signals and never settles",
+      parameters: {},
+      executor: () => new Promise(() => {}),
+    };
+
+    const pending = executeToolWithCancellation(stubbornTool, dummyCall, {
+      timeoutMs: 10000,
+      parentSignal: parentController.signal,
+    });
+    setTimeout(() => parentController.abort(), 30);
+
+    const outcome = await pending;
+
+    expect(outcome.success).toBe(false);
+    expect(outcome.error).toBe("Tool execution aborted by user");
+  });
+
   describe("Message Formatters", () => {
     it("formats OpenAI tool messages correctly for success and error", () => {
       const successMsg = formatOpenAIToolMessage("call_1", {

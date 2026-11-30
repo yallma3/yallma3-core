@@ -79,7 +79,8 @@ export async function interpretExecutionGraph(
 export async function analyzeTaskCore(
   llm: LLMProvider,
   task: Task,
-  context?: string
+  context?: string,
+  signal?: AbortSignal
 ): Promise<CoreTaskAnalysis> {
   const prompt = `
   You are an expert task analyst. Your job is to analyze a single task.
@@ -100,7 +101,7 @@ export async function analyzeTaskCore(
   ${context ? JSON.stringify(context) : "null"}
   `;
 
-  const raw = await runLLM(llm, prompt);
+  const raw = await runLLM(llm, prompt, signal);
   const trimmed = raw.trim();
 
   const firstPass = Helper.JsonParser.safeParse<CoreTaskAnalysis>(trimmed);
@@ -156,7 +157,8 @@ export async function planAgenticTask(
   llm: LLMProvider,
   coreAnalysis: CoreTaskAnalysis,
   task: Task,
-  context?: string
+  context?: string,
+  signal?: AbortSignal
 ): Promise<AgentStep[]> {
   const prompt = `
   You are an expert agent planner. The following task is of type "agentic".
@@ -182,7 +184,7 @@ export async function planAgenticTask(
   Context: ${context}
   `;
 
-  const raw = await runLLM(llm, prompt);
+  const raw = await runLLM(llm, prompt, signal);
   const trimmed = raw.trim();
 
   const firstPass = Helper.JsonParser.safeParse<AgentStep[]>(trimmed);

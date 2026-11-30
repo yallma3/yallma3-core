@@ -169,7 +169,7 @@ export interface LLMProvider {
    *  - Executes tools via the provided executor
    *  - Feeds tool results back to the model for a final answer
    */
-  generateText(prompt: string): Promise<string>;
+  generateText(prompt: string, signal?: AbortSignal): Promise<string>;
 
   /**
    * Optional flag — tells the framework that this provider supports native tool calls.
@@ -192,7 +192,7 @@ export interface LLMProvider {
    * Internal helper for making raw LLM requests.
    * Useful if you want to subclass LLMProvider for different APIs (OpenAI, Gemini, Claude, etc.)
    */
-  callLLM?(messages: LLMMessage[]): Promise<LLMResponse>;
+  callLLM?(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse>;
 
   /**
    * Optional helper to retrieve the token usage of the most recent invocation.

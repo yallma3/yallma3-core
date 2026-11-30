@@ -236,7 +236,7 @@ describe("ExecutionTracer — Core Capabilities", () => {
 
     const result = await wrapped.generateText("Analyze this problem");
     expect(result).toBe("Mocked completion text");
-    expect(mockProvider.generateText).toHaveBeenCalledWith("Analyze this problem");
+    expect(mockProvider.generateText).toHaveBeenCalledWith("Analyze this problem", undefined);
 
     const interactions = tracer.getLLMInteractions();
     expect(interactions).toHaveLength(1);

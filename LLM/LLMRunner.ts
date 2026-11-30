@@ -18,8 +18,8 @@ const PROVIDER_ENDPOINTS = {
   DeepSeek: "https://api.deepseek.com/v1/chat/completions",
 } as const;
 
-export function runLLM(provider: LLMProvider, prompt: string) {
-  return provider.generateText(prompt);
+export function runLLM(provider: LLMProvider, prompt: string, signal?: AbortSignal) {
+  return provider.generateText(prompt, signal);
 }
 
 export function getLLMProvider(llmOption: LLMOption, apiKey: string) {
