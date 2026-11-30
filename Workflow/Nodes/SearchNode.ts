@@ -321,7 +321,8 @@ export function createSearchNode(id: number, position: Position): SearchNode {
         const parsedQuery = await parseUserQuery(
           userQuery,
           geminiApiKey,
-          geminiModel
+          geminiModel,
+          context.signal
         );
 
         if (parsedQuery.query_type === "not_data_generation") {
@@ -353,7 +354,8 @@ export function createSearchNode(id: number, position: Position): SearchNode {
           numQueries,
           parsedQuery.categories || null,
           geminiApiKey,
-          geminiModel
+          geminiModel,
+          context.signal
         );
 
         console.log(
@@ -366,7 +368,8 @@ export function createSearchNode(id: number, position: Position): SearchNode {
         const searchResults = await executeWebSearch(
           refinedQueries,
           tavilyApiKey,
-          resultsPerQuery
+          resultsPerQuery,
+          context.signal
         );
 
         console.log(
@@ -448,7 +451,8 @@ export function createSearchNode(id: number, position: Position): SearchNode {
 async function parseUserQuery(
   userQuery: string,
   apiKey: string,
-  model: string
+  model: string,
+  signal?: AbortSignal
 ): Promise<ParsedQueryResult> {
   const systemInstruction = `
   You are a specialized query classifier and parameter extractor for a data generation pipeline.
@@ -523,6 +527,7 @@ async function parseUserQuery(
 
   const response = await fetch(url, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       contents: [
@@ -558,7 +563,8 @@ async function refineQueries(
   count: number,
   categories: string[] | null,
   apiKey: string,
-  model: string
+  model: string,
+  signal?: AbortSignal
 ): Promise<string[]> {
   const categoryInstruction = categories
     ? `The user has specified the following categories within the ${domainType} domain: ${categories.join(
@@ -607,6 +613,7 @@ async function refineQueries(
 
   const response = await fetch(url, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       contents: [
@@ -653,7 +660,8 @@ async function refineQueries(
 async function executeWebSearch(
   queries: string[],
   apiKey: string,
-  resultsPerQuery: number
+  resultsPerQuery: number,
+  signal?: AbortSignal
 ): Promise<SearchResult[]> {
   const allResults: SearchResult[] = [];
   const baseUrl = "https://api.tavily.com/search";
@@ -668,6 +676,7 @@ async function executeWebSearch(
 
       const response = await fetch(baseUrl, {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           api_key: apiKey,

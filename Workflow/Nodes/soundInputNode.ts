@@ -236,7 +236,7 @@ export function createSoundInputNode(id: number, position: Position): SoundNode 
             console.log(`Fetching audio from URL: ${audioData}`);
 
             // Fetch audio from URL
-            const response = await fetch(audioData);
+            const response = await fetch(audioData, { signal: context.signal });
             if (!response.ok) {
               throw new Error(
                 `Failed to fetch audio: ${response.status} ${response.statusText}`

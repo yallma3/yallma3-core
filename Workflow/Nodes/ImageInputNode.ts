@@ -235,7 +235,7 @@ export function createImageInputNode(id: number, position: Position): ImageNode 
             console.log(`Fetching image from URL: ${imageData}`);
 
             // Fetch image from URL
-            const response = await fetch(imageData);
+            const response = await fetch(imageData, { signal: context.signal });
             if (!response.ok) {
               throw new Error(
                 `Failed to fetch image: ${response.status} ${response.statusText}`

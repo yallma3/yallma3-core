@@ -311,7 +311,8 @@ export function createAudioAINode(id: number, position: Position): AudioNode {
               language,
               temperature,
               responseFormat,
-              audioFormat
+              audioFormat,
+              context.signal
             ));
             break;
           }
@@ -323,7 +324,8 @@ export function createAudioAINode(id: number, position: Position): AudioNode {
               audioBase64,
               apiKey,
               prompt,
-              audioFormat
+              audioFormat,
+              context.signal
             ));
             break;
           }
@@ -338,7 +340,8 @@ export function createAudioAINode(id: number, position: Position): AudioNode {
               language,
               temperature,
               responseFormat,
-              audioFormat
+              audioFormat,
+              context.signal
             ));
             break;
           }
@@ -349,7 +352,8 @@ export function createAudioAINode(id: number, position: Position): AudioNode {
               task,
               audioBase64,
               ollamaBaseUrl,
-              prompt
+              prompt,
+              context.signal
             ));
             break;
           }
@@ -399,7 +403,8 @@ async function processOpenAI(
   language: string,
   temperature: number,
   responseFormat: string,
-  audioFormat: string
+  audioFormat: string,
+  signal?: AbortSignal
 ): Promise<{ transcription: string; metadata: string }> {
   const mimeType = `audio/${audioFormat}`;
   const audioBuffer = Buffer.from(audioBase64, 'base64');
@@ -421,14 +426,22 @@ async function processOpenAI(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 120000);
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: formData,
-    signal: controller.signal,
-  });
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+      },
+      body: formData,
+      signal: controller.signal,
+    });
+  } finally {
+    signal?.removeEventListener("abort", onParentAbort);
+  }
 
   clearTimeout(timeoutId);
 
@@ -451,7 +464,8 @@ async function processGemini(
   audioBase64: string,
   apiKey: string,
   prompt: string,
-  audioFormat: string
+  audioFormat: string,
+  signal?: AbortSignal
 ): Promise<{ transcription: string; metadata: string }> {
   const userPrompt = task === 'analyze' 
     ? (prompt || "Analyze this audio and provide a detailed description of its content.")
@@ -477,18 +491,26 @@ async function processGemini(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 120000);
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    }
-  );
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      }
+    );
+  } finally {
+    signal?.removeEventListener("abort", onParentAbort);
+  }
 
   clearTimeout(timeoutId);
 
@@ -513,7 +535,8 @@ async function processGroq(
   language: string,
   temperature: number,
   responseFormat: string,
-  audioFormat: string
+  audioFormat: string,
+  signal?: AbortSignal
 ): Promise<{ transcription: string; metadata: string }> {
   const mimeType = `audio/${audioFormat}`;
   const audioBuffer = Buffer.from(audioBase64, 'base64');
@@ -535,14 +558,22 @@ async function processGroq(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 120000);
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: formData,
-    signal: controller.signal,
-  });
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+      },
+      body: formData,
+      signal: controller.signal,
+    });
+  } finally {
+    signal?.removeEventListener("abort", onParentAbort);
+  }
 
   clearTimeout(timeoutId);
 
@@ -564,12 +595,15 @@ async function processOllama(
   task: string,
   audioBase64: string,
   baseUrl: string,
-  prompt: string
+  prompt: string,
+  signal?: AbortSignal
 ): Promise<{ transcription: string; metadata: string }> {
   const ollama = new Ollama({ host: baseUrl });
 
   if (task === "analyze") {
     const userPrompt = prompt || "Analyze this audio and describe its content in detail.";
+    // R2 cancellation exception: Ollama SDK v0.6 exposes no AbortSignal hook;
+    // the in-flight chat cannot be interrupted at the HTTP layer.
     const response = await ollama.chat({
       model,
       messages: [
@@ -596,11 +630,19 @@ async function processOllama(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 120000);
 
-  const res = await fetch(`${baseUrl}/api/transcribe`, {
-    method: "POST",
-    body: formData,
-    signal: controller.signal,
-  });
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}/api/transcribe`, {
+      method: "POST",
+      body: formData,
+      signal: controller.signal,
+    });
+  } finally {
+    signal?.removeEventListener("abort", onParentAbort);
+  }
 
   clearTimeout(timeoutId);
 

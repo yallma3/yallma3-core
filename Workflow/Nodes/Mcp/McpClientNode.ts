@@ -316,7 +316,8 @@ async function aiSelectCapability(
   instructions: string,
   capabilities: DiscoveredCapabilities,
   llmOption: import("../../../Models/LLM").LLMOption,
-  apiKey: string
+  apiKey: string,
+  signal?: AbortSignal
 ): Promise<DynamicDecision> {
   // Uses the workspace's main LLM — same provider/model/key configured in workspace settings
   const llm = getLLMProvider(llmOption, apiKey);
@@ -339,7 +340,7 @@ User input: ${input || "Perform the most appropriate action."}
 Reply ONLY with this JSON (no markdown, no extra text):
 {"type":"tool"|"resource"|"prompt","name":"exact name/URI","input":{},"reason":"one sentence"}`;
 
-  const raw = await llm.generateText(prompt);
+  const raw = await llm.generateText(prompt, signal);
 
   const parsedDecision = Helper.JsonParser.safeParse<DynamicDecision>(raw);
   if (!parsedDecision.success) throw new Error("AI selector returned no JSON. Response: " + raw.substring(0, 300));
@@ -368,6 +369,14 @@ export function createMcpClientNode(id: number, position: Position): McpClientNo
 
     process: async (context: NodeExecutionContext) => {
       const n   = context.node as McpClientNode;
+      const abortIfRequested = () => {
+        if (context.signal?.aborted) {
+          throw context.signal.reason instanceof Error
+            ? context.signal.reason
+            : new Error("MCP node aborted");
+        }
+      };
+      abortIfRequested();
       const get = (name: string) => {
         const param = n.getConfigParameter?.(name);
         return String(param?.paramValue ?? param?.defaultValue ?? "");
@@ -411,13 +420,16 @@ export function createMcpClientNode(id: number, position: Position): McpClientNo
             throw new Error("Dynamic mode: workspace data not available. Make sure the workspace has a Main LLM configured.");
           }
 
-          const decision = await aiSelectCapability(socketInput, instructions, capabilities, llmOption, apiKey);
+          const decision = await aiSelectCapability(socketInput, instructions, capabilities, llmOption, apiKey, context.signal);
           console.log(`[McpClient][Dynamic] AI chose: ${decision.type} → ${decision.name}`, decision.reason);
 
           let result: unknown;
 
+          // Never perform an action (tool/resource/prompt) after an abort.
+          abortIfRequested();
+
           if (decision.type === "tool") {
-            const toolResult = await client.callTool({ tool: decision.name, input: decision.input });
+            const toolResult = await client.callTool({ tool: decision.name, input: decision.input }, context.signal);
             if ((toolResult as { isError?: boolean })?.isError === true) {
               const errMsg = extractMcpError(toolResult, `Tool '${decision.name}' returned an error`);
               throw new Error(`MCP tool '${decision.name}' failed: ${errMsg}`);
@@ -490,7 +502,8 @@ export function createMcpClientNode(id: number, position: Position): McpClientNo
           }
 
           console.log(`[McpClient] Connected. Calling tool: ${toolName}`, inputRecord);
-          const result = await client.callTool({ tool: toolName, input: inputRecord });
+          abortIfRequested();
+          const result = await client.callTool({ tool: toolName, input: inputRecord }, context.signal);
           await client.close();
           client = null;
 
@@ -567,7 +580,7 @@ export function createMcpClientNode(id: number, position: Position): McpClientNo
       }
     },
 
-    configParameters: metadata.configParameters,
+    configParameters: JSON.parse(JSON.stringify(metadata.configParameters)),
     getConfigParameters(): ConfigParameterType[] { return this.configParameters ?? []; },
     getConfigParameter(name: string): ConfigParameterType | undefined {
       return (this.configParameters ?? []).find((p) => p.parameterName === name);

@@ -211,6 +211,7 @@ export function createArxivScraperNode(
         try {
           const response = await fetch(apiUrl, {
             method: "GET",
+            signal: context.signal,
             headers: {
               "User-Agent": "Mozilla/5.0 (compatible; ArxivScraper/1.0)",
             },

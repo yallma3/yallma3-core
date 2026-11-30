@@ -149,7 +149,8 @@ async function callLLMWithOption(
   apiKey: string,
   messages: LLMMessage[],
   tracer?: ExecutionTracer,
-  caller?: LLMCallerContext
+  caller?: LLMCallerContext,
+  signal?: AbortSignal
 ): Promise<LLMResponse> {
   let provider = getLLMProvider(option, apiKey);
   if (tracer) {
@@ -160,7 +161,7 @@ async function callLLMWithOption(
     );
   }
   if (!provider.callLLM) throw new Error(`Provider ${option.provider} does not support callLLM`);
-  return provider.callLLM(messages);
+  return provider.callLLM(messages, signal);
 }
 
 /**
@@ -176,6 +177,7 @@ export async function executeWithFallback({
   workflowId,
   tracer,
   caller,
+  signal,
 }: {
   nodeLLM?: { option: LLMOption; apiKey: string };
   mainLLM: { option: LLMOption; apiKey: string };
@@ -183,6 +185,7 @@ export async function executeWithFallback({
   workflowId?: string;
   tracer?: ExecutionTracer;
   caller?: LLMCallerContext;
+  signal?: AbortSignal;
 }): Promise<LLMResponse> {
   if (nodeLLM) {
     try {
@@ -191,7 +194,8 @@ export async function executeWithFallback({
         nodeLLM.apiKey,
         messages,
         tracer,
-        caller ?? { source: "workflow_node", workflowId, action: "node_llm" }
+        caller ?? { source: "workflow_node", workflowId, action: "node_llm" },
+        signal
       );
     } catch (err) {
       console.warn(
@@ -206,7 +210,8 @@ export async function executeWithFallback({
       mainLLM.apiKey,
       messages,
       tracer,
-      caller ?? { source: "workflow_node", workflowId, action: "main_llm_fallback" }
+      caller ?? { source: "workflow_node", workflowId, action: "main_llm_fallback" },
+      signal
     );
   } catch (err) {
     throw new FatalMainLLMError(

@@ -342,7 +342,8 @@ export function createDataGenerationNode(
               queryMetadata.parsed_query.description,
               rowsPerTopic,
               geminiApiKey,
-              geminiModel
+              geminiModel,
+              context.signal
             );
 
             if (generatedItems && generatedItems.length > 0) {
@@ -485,7 +486,8 @@ async function generateSyntheticData(
   description: string | undefined,
   rowsPerTopic: number,
   apiKey: string,
-  model: string
+  model: string,
+  signal?: AbortSignal
 ): Promise<SyntheticDataPoint[]> {
   const descriptionPrompt = description
     ? `
@@ -530,6 +532,7 @@ ${descriptionPrompt}
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal,
       body: JSON.stringify({
         contents: [
           {

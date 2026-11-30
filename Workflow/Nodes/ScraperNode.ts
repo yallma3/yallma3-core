@@ -396,10 +396,12 @@ function extractJsonLd($: CheerioAPI): unknown[] {
 // ==================== HTTP FETCHING ====================
 
 
-async function fetchHtml(url: string): Promise<string> {
+async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
   const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MB limit
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
 
   try {
     const { hostname } = new URL(url);
@@ -415,6 +417,7 @@ async function fetchHtml(url: string): Promise<string> {
     });
 
     clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onParentAbort);
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -448,6 +451,7 @@ async function fetchHtml(url: string): Promise<string> {
     return html;
   } catch (error) {
     clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onParentAbort);
     if (error instanceof Error) {
       if (error.name === 'AbortError') {
         throw new Error('Request timeout after 30 seconds');
@@ -541,7 +545,7 @@ export function createCheerioScraperNode(id: number, position: Position): Cheeri
       try {
         // Fetch HTML
         console.log(`🔍 Fetching HTML from: ${url}`);
-        const html = await fetchHtml(url);
+        const html = await fetchHtml(url, context.signal);
         console.log(`✅ HTML fetched successfully (${html.length} bytes)`);
 
         // Load HTML into Cheerio

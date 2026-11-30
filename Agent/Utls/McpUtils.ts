@@ -82,7 +82,8 @@ export const connectToMultipleMcpServers = async (mcpTools: Tool[]) => {
 export const executeMcpTool = async (
   serverName: string,
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ) => {
   console.log("CALLING MCP TOOL", toolName);
   try {
@@ -94,7 +95,7 @@ export const executeMcpTool = async (
     const result = await client.callTool({
       tool: toolName,
       input: args,
-    });
+    }, signal);
 
     console.log("MCP TOOL RESULT", result);
 

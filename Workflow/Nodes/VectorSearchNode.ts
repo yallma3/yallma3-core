@@ -238,6 +238,7 @@ export function register(nodeRegistry: NodeRegistry): void {
 
           const response = await fetch(`${host}/query`, {
             method: "POST",
+            signal: context.signal,
             headers: {
               "Content-Type": "application/json",
               "api-key": apiKey,

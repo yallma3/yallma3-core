@@ -44,6 +44,7 @@ export const executeFlowRuntime = async (
   broadcast?: (data: unknown) => void,
   tracer?: ExecutionTracer,
   taskId?: string,
+  signal?: AbortSignal,
 ) => {
   const workflowId = String(workflow.id ?? "default");
   stopRegistry.set(workflowId, false);
@@ -195,7 +196,7 @@ export const executeFlowRuntime = async (
      * and recording execution step outcomes in the tracer.
      */
     async function executeNode(nodeId: number): Promise<void> {
-      if (isStopped(workflowId)) return;
+      if (isStopped(workflowId) || signal?.aborted) return;
 
       const node = nodes.find(n => n.id === nodeId);
       if (!node) return;
@@ -265,7 +266,7 @@ export const executeFlowRuntime = async (
       if (node.process) {
         const execContext: NodeExecutionContext = {
           node, inputs, ctx, triggerData,
-          mainLLM, workflowId, tracer,
+          mainLLM, workflowId, tracer, signal,
           ...(node.nodeType === "Loop" ? { workflow, allNodes: nodes } : {}),
         } as NodeExecutionContext;
         try {
@@ -307,7 +308,7 @@ export const executeFlowRuntime = async (
      * Executes a node with explicitly provided input values, such as in chat loop iterations.
      */
     async function executeNodeWithInputs(nodeId: number, extraInputs: Record<number, unknown>): Promise<void> {
-      if (isStopped(workflowId)) return;
+      if (isStopped(workflowId) || signal?.aborted) return;
 
       const node = nodes.find(n => n.id === nodeId);
       if (!node) return;
@@ -336,7 +337,7 @@ export const executeFlowRuntime = async (
 
       let output: unknown;
       if (node.process) {
-        const execContext: NodeExecutionContext = { node, inputs, ctx, triggerData, mainLLM, workflowId, tracer } as NodeExecutionContext;
+        const execContext: NodeExecutionContext = { node, inputs, ctx, triggerData, mainLLM, workflowId, tracer, signal } as NodeExecutionContext;
         try {
           output = await node.process(execContext);
         } catch (err) {

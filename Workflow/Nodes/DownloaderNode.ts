@@ -253,7 +253,8 @@ export function createPDFDownloaderNode(
             pdfUrl,
             targetDir,
             paper,
-            maxSizeMB
+            maxSizeMB,
+            context.signal
           );
 
           const successResult = {
@@ -385,7 +386,8 @@ async function downloadPDFToDirectory(
   url: string,
   targetDir: string,
   paper: Record<string, unknown>,
-  maxSizeMB: number = 50
+  maxSizeMB: number = 50,
+  signal?: AbortSignal
 ) {
   try {
     const maxSizeBytes = maxSizeMB * 1024 * 1024;
@@ -397,6 +399,7 @@ async function downloadPDFToDirectory(
 
     const response = await fetch(fetchUrl, {
       method: "GET",
+      signal,
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
@@ -456,7 +459,7 @@ async function downloadPDFToDirectory(
     if (error instanceof Error && error.message.includes("fetch")) {
       console.log("Trying direct download...");
       try {
-        const directResponse = await fetch(url);
+        const directResponse = await fetch(url, { signal });
         if (directResponse.ok) {
           const arrayBuffer = await directResponse.arrayBuffer();
 

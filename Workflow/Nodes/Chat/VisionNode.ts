@@ -318,17 +318,17 @@ export function createVisionAINode(id: number, position: Position): VisionNode {
         // Route to appropriate provider
         switch (provider.toLowerCase()) {
           case "openai": {
-            ({ response, tokens } = await processOpenAI(model, userPrompt, systemMsg, imageBase64, mimeType, apiKey, detailLevel));
+            ({ response, tokens } = await processOpenAI(model, userPrompt, systemMsg, imageBase64, mimeType, apiKey, detailLevel, context.signal));
             break;
           }
 
           case "claude": {
-            ({ response, tokens } = await processClaude(model, userPrompt, systemMsg, imageBase64, mimeType, apiKey));
+            ({ response, tokens } = await processClaude(model, userPrompt, systemMsg, imageBase64, mimeType, apiKey, context.signal));
             break;
           }
 
           case "gemini": {
-            ({ response, tokens } = await processGemini(model, userPrompt, systemMsg, imageBase64, mimeType, apiKey));
+            ({ response, tokens } = await processGemini(model, userPrompt, systemMsg, imageBase64, mimeType, apiKey, context.signal));
             break;
           }
 
@@ -380,7 +380,8 @@ async function processOpenAI(
   imageBase64: string,
   mimeType: string,
   apiKey: string,
-  detail: string
+  detail: string,
+  signal?: AbortSignal
 ): Promise<{ response: string; tokens: number }> {
   const messages: Array<{ role: string; content: string | Array<{ type: string; text?: string; image_url?: { url: string; detail: string } }> }> = [];
 
@@ -405,19 +406,27 @@ async function processOpenAI(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 60000);
 
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages,
-      max_tokens: 4096,
-    }),
-    signal: controller.signal,
-  });
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: 4096,
+      }),
+      signal: controller.signal,
+    });
+  } finally {
+    signal?.removeEventListener("abort", onParentAbort);
+  }
 
   clearTimeout(timeoutId);
 
@@ -437,7 +446,8 @@ async function processClaude(
   system: string,
   imageBase64: string,
   mimeType: string,
-  apiKey: string
+  apiKey: string,
+  signal?: AbortSignal
 ): Promise<{ response: string; tokens: number }> {
   const body: Record<string, unknown> = {
     model,
@@ -470,16 +480,24 @@ async function processClaude(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 60000);
 
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify(body),
-    signal: controller.signal,
-  });
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } finally {
+    signal?.removeEventListener("abort", onParentAbort);
+  }
 
   clearTimeout(timeoutId);
 
@@ -499,7 +517,8 @@ async function processGemini(
   system: string,
   imageBase64: string,
   mimeType: string,
-  apiKey: string
+  apiKey: string,
+  signal?: AbortSignal
 ): Promise<{ response: string; tokens: number }> {
   const body: Record<string, unknown> = {
     contents: [
@@ -525,18 +544,26 @@ async function processGemini(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 60000);
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    }
-  );
+  const onParentAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      }
+    );
+  } finally {
+    signal?.removeEventListener("abort", onParentAbort);
+  }
 
   clearTimeout(timeoutId);
 
@@ -576,6 +603,8 @@ async function processOllama(
     images: [imageBase64],
   });
 
+  // R2 cancellation exception: Ollama SDK v0.6 exposes no AbortSignal hook;
+  // the in-flight chat cannot be interrupted at the HTTP layer.
   const response = await ollama.chat({
     model,
     messages,

@@ -87,10 +87,13 @@ describe("McpClientNode", () => {
     const result = await node.process(execContext);
 
     expect(mockInit).toHaveBeenCalledTimes(1);
-    expect(mockCallTool).toHaveBeenCalledWith({
-      tool: "calculate",
-      input: { a: 1, b: 2 },
-    });
+    expect(mockCallTool).toHaveBeenCalledWith(
+      {
+        tool: "calculate",
+        input: { a: 1, b: 2 },
+      },
+      undefined
+    );
     expect(mockClose).toHaveBeenCalledTimes(1);
     expect(result).toEqual({
       102: JSON.stringify({ result: 42 }, null, 2),

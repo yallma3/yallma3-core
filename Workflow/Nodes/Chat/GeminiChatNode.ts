@@ -183,6 +183,7 @@ export function createNGeminiChatNode(id: number, position: Position): ChatNode 
               "x-goog-api-key": GEMINI_API_KEY,
             },
             body: JSON.stringify(body),
+            signal: context.signal,
           }
         );
 

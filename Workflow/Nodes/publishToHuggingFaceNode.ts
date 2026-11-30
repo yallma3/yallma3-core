@@ -310,7 +310,8 @@ export function createHuggingFacePublisherNode(
           hfToken,
           repoName,
           description,
-          isPrivate
+          isPrivate,
+          context.signal
         );
 
         console.log(
@@ -394,7 +395,8 @@ async function createOrGetRepository(
   token: string,
   repoName: string,
   description: string,
-  isPrivate: boolean
+  isPrivate: boolean,
+  signal?: AbortSignal
 ): Promise<string> {
   const [namespace, name] = repoName.split("/");
 
@@ -409,6 +411,7 @@ async function createOrGetRepository(
   try {
     const response = await fetch(url, {
       method: "POST",
+      signal,
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
