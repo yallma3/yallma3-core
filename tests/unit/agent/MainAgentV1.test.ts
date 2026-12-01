@@ -450,6 +450,7 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
       return {
         setRetryContext: mockSetRetryContext,
         setAbortChecker: mockSetAbortChecker,
+        setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           runtimeRunCount++;
           if (runtimeRunCount === 1) {
@@ -588,6 +589,7 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
       return {
         setRetryContext: vi.fn(),
         setAbortChecker: vi.fn(),
+        setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           agentRunCount++;
           if (agentRunCount === 1) {
@@ -670,6 +672,7 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
       return {
         setRetryContext: mockSetRetryContext,
         setAbortChecker: mockSetAbortChecker,
+        setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           runtimeRunCount++;
           if (runtimeRunCount === 1) {
@@ -791,6 +794,7 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
       return {
         setRetryContext: vi.fn(),
         setAbortChecker: vi.fn(),
+        setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           runCount++;
           // Always push back with internal defect

@@ -39,9 +39,23 @@ export function sendCommandError(
   }))
 }
 
+// Module scope so the server lifecycle (OS signals) can abort the active run.
+let currentWorkspaceAgent: MainAgent | null = null;
+
+/**
+ * Aborts the currently active workspace run (if any).
+ * Used by the WebSocket "abort_workspace" command and by OS-signal shutdown
+ * (SIGINT/SIGTERM) in index.ts. Cancellation is signal/flag based only —
+ * MCP connections are owned by process-level cleanup, not by this path.
+ */
+export function abortActiveExecution(reason?: string): void {
+  if (currentWorkspaceAgent) {
+    void currentWorkspaceAgent.abort(reason);
+  }
+}
+
 export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string) {
   const clients = new Set<WebSocket>();
-  let currentWorkspaceAgent: MainAgent | null = null;
 
   function broadcast(message: unknown, except?: WebSocket) {
     const messageStr = JSON.stringify(message);
@@ -417,9 +431,7 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
           case "abort_workspace":
             console.log("Abort Message");
 
-            if (currentWorkspaceAgent) {
-              currentWorkspaceAgent.abort();
-            }
+            abortActiveExecution();
 
             ws.send(
               JSON.stringify({

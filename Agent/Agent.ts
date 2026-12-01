@@ -299,6 +299,13 @@ export class Yallma3GenOneAgentRuntime {
     this.abortChecker = fn;
   }
 
+  private abortSignal?: AbortSignal;
+
+  /** R2: in-flight cancellation — the signal is forwarded into every generateText call. */
+  setAbortSignal(signal: AbortSignal) {
+    this.abortSignal = signal;
+  }
+
   private checkAbort() {
     if (this.abortChecker?.()) throw new Error("Agent execution aborted");
   }
@@ -338,13 +345,13 @@ export class Yallma3GenOneAgentRuntime {
         // Step 1: Agent generates output
         const prompt = this.buildPrompt(iteration, output, feedback);
         this.checkAbort();
-        output = await this.llm.generateText(prompt);
+        output = await this.llm.generateText(prompt, this.abortSignal);
         console.log(`🧠 Agent Response [${this.agent.name}]:\n`, output);
 
         // Step 2: Review the output
         const reviewPrompt = this.buildReviewPrompt(output);
         this.checkAbort();
-        const reviewRaw = await this.llm.generateText(reviewPrompt);
+        const reviewRaw = await this.llm.generateText(reviewPrompt, this.abortSignal);
 
         const parsedReview = Helper.JsonParser.safeParse<Review>(reviewRaw);
         if (!parsedReview.success) {
@@ -374,7 +381,7 @@ export class Yallma3GenOneAgentRuntime {
         // Step 3: Final acceptance check — only if revision is suggested or status is not complete
         {
           const finalCheckPrompt = this.buildFinalCheckPrompt(output);
-          const checkRaw = await this.llm.generateText(finalCheckPrompt);
+          const checkRaw = await this.llm.generateText(finalCheckPrompt, this.abortSignal);
 
           const parsedCheck = Helper.JsonParser.safeParse<FinalCheck>(checkRaw);
           if (!parsedCheck.success) {

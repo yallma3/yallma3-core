@@ -1,5 +1,5 @@
 export interface MainAgent {
   version: string;
   run(): Promise<Record<string, string>>;
-  abort(): Promise<void>;
+  abort(reason?: string): Promise<void>;
 }
