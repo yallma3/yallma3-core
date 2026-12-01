@@ -240,6 +240,7 @@ export function register(nodeRegistry: NodeRegistry): void {
           // Upsert to Pinecone
           const response = await fetch(`${host}/vectors/upsert`, {
             method: "POST",
+            signal: context.signal,
             headers: {
               "Content-Type": "application/json",
               "Api-Key": apiKey,

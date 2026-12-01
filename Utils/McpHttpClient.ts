@@ -75,9 +75,9 @@ export class McpHttpClient {
       return err;
     }
   }
-  async callTool(toolCall: ToolCall) {
+  async callTool(toolCall: ToolCall, signal?: AbortSignal) {
     try {
-      const response = await callTool(this.client, toolCall);
+      const response = await callTool(this.client, toolCall, signal);
       return response;
     } catch (err) {
       console.error("[MCP HTTP] Failed to call tool:", toolCall.tool, err);

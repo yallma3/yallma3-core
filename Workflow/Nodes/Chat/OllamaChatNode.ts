@@ -368,6 +368,8 @@ export function createNOllamaChatNode(id: number, position: Position): ChatNode 
         });
 
         // Race between the API call and the timeout
+        // R2 cancellation exception: Ollama SDK v0.6 exposes no AbortSignal hook;
+        // the in-flight chat is bounded only by the timeout race below.
         const response = await Promise.race([
           ollama.chat({
             model: model,

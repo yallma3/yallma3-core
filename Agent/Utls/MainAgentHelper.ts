@@ -15,7 +15,8 @@ export async function assignBestFit(
   llm: LLMProvider,
   task: Task,
   workflows: Workflow[],
-  agents: Agent[]
+  agents: Agent[],
+  signal?: AbortSignal
 ): Promise<BestFitAssignment> {
   const workflowYamls = workflows.map((w) => generateWorkflowYaml(w));
 
@@ -23,7 +24,7 @@ export async function assignBestFit(
   const agentYamls = await Promise.all(
     agents.map((a) => {
       if (yamlCache.has(a.id)) return Promise.resolve(yamlCache.get(a.id)!);
-      return generateAgentYaml(llm, a).catch(() => {
+      return generateAgentYaml(llm, a, signal).catch(() => {
         const fallback = [
           `ID: ${a.id}`,
           `Type: agent`,
@@ -86,7 +87,7 @@ IMPORTANT:
 Analyze the task and provide your decision:`;
 
   try {
-    const response = await llm.generateText(prompt);
+    const response = await llm.generateText(prompt, signal);
     console.log(response);
 
     const parsed = Helper.JsonParser.safeParse(response);
@@ -226,7 +227,8 @@ export function generateWorkflowYaml(workflow: Workflow): string {
 
 export async function generateAgentYaml(
   llm: LLMProvider,
-  agent: Agent
+  agent: Agent,
+  signal?: AbortSignal
 ): Promise<string> {
   const prompt = `Analyze the following AI agent and determine what kind of input it typically handles, what capabilities it has, and what kind of output it produces.
 
@@ -255,7 +257,7 @@ IMPORTANT:
 Analyze the agent and provide your response:`;
 
   try {
-    const response = await llm.generateText(prompt);
+    const response = await llm.generateText(prompt, signal);
 
     const parsed = Helper.JsonParser.safeParse(response);
     if (!parsed.success) {

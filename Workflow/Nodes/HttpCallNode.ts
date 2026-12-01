@@ -133,7 +133,10 @@ function createHttpCallNode(id: number, position: Position): HttpCallNode {
       }
 
       const controller = new AbortController();
-      const timeoutId  = setTimeout(() => controller.abort(), timeout);
+      let timedOut = false;
+      const timeoutId  = setTimeout(() => { timedOut = true; controller.abort(); }, timeout);
+      const onParentAbort = () => controller.abort(context.signal?.reason);
+      context.signal?.addEventListener("abort", onParentAbort, { once: true });
 
       try {
         const hasBody = body != null && method !== "GET" && method !== "HEAD";
@@ -150,8 +153,6 @@ function createHttpCallNode(id: number, position: Position): HttpCallNode {
           signal: controller.signal,
         });
 
-        clearTimeout(timeoutId);
-
         const contentType = response.headers.get("content-type") ?? "";
         const data = contentType.includes("application/json")
           ? await response.json()
@@ -167,11 +168,11 @@ function createHttpCallNode(id: number, position: Position): HttpCallNode {
         };
 
       } catch (err: unknown) {
-        clearTimeout(timeoutId);
-
-        const message = err instanceof Error && err.name === "AbortError"
-          ? `Request timed out after ${timeout}ms`
-          : `Network error: ${err instanceof Error ? err.message : String(err)}`;
+        const message = context.signal?.aborted
+          ? "Request cancelled by user"
+          : timedOut
+            ? `Request timed out after ${timeout}ms`
+            : `Network error: ${err instanceof Error ? err.message : String(err)}`;
 
         n.nodeValue = null;
 
@@ -181,6 +182,9 @@ function createHttpCallNode(id: number, position: Position): HttpCallNode {
           [base + 103]: false,
           [base + 104]: message,
         };
+      } finally {
+        clearTimeout(timeoutId);
+        context.signal?.removeEventListener("abort", onParentAbort);
       }
     },
 

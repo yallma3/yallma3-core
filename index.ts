@@ -94,9 +94,10 @@ const cliPort = parsedArgs["--port"] as string | undefined;
 
 // import mcpRoutes from "./Routes/Mcp.route";
 import workflowRoute from "./Routes/workflow.route";
-import { setupWebSocketServer } from "./Websocket/socket";
+import { setupWebSocketServer, abortActiveExecution } from "./Websocket/socket";
 import { initFlowSystem } from "./Workflow/initFlowSystem";
 import mcpRoutes from "./Routes/Mcp.route";
+import { closeMcpConnections } from "./Agent/Utls/McpUtils";
 import llmRoutes from "./Routes/LLM.route";
 import outputRoute from "./Routes/output.route";
 import { OutputTokenManager } from "./Execution/OutputTokenManager";
@@ -426,6 +427,9 @@ process.on('uncaughtException', (err) => {
 
 const cleanup = (signal: string) => {
   console.log(`\nReceived ${signal}, shutting down...`);
+  // R2: abort in-flight workspace work (LLM calls & tool execution) first,
+  // then close MCP connections, then close the HTTP server.
+  abortActiveExecution(signal);
   if (bindFile) {
     try {
       fs.rmSync(bindFile, { force: true });
@@ -433,10 +437,16 @@ const cleanup = (signal: string) => {
       // best effort cleanup
     }
   }
-  server.close(() => {
-    console.log("Server closed");
-    process.exit(0);
-  });
+  void closeMcpConnections()
+    .catch(() => {
+      // best effort — never block shutdown on a hung MCP close
+    })
+    .finally(() => {
+      server.close(() => {
+        console.log("Server closed");
+        process.exit(0);
+      });
+    });
   // Force exit after 2 seconds if server.close() hangs
   setTimeout(() => {
     console.log("Forcing exit");

@@ -458,11 +458,11 @@ export class ExecutionTracer {
     return new Proxy(provider, {
       get(target, prop, receiver) {
         if (prop === "generateText") {
-          return async (prompt: string): Promise<string> => {
+          return async (prompt: string, signal?: AbortSignal): Promise<string> => {
             const start = Date.now();
             let response = "";
             try {
-              response = await target.generateText(prompt);
+              response = await target.generateText(prompt, signal);
               const usage =
                 typeof (target as unknown as { getLastUsage?: () => TokenUsage | undefined }).getLastUsage === "function"
                   ? (target as unknown as { getLastUsage: () => TokenUsage | undefined }).getLastUsage()
@@ -501,10 +501,10 @@ export class ExecutionTracer {
         }
 
         if (prop === "callLLM" && typeof target.callLLM === "function") {
-          return async (messages: unknown[]): Promise<unknown> => {
+          return async (messages: unknown[], signal?: AbortSignal): Promise<unknown> => {
             const start = Date.now();
             try {
-              const res = await target.callLLM!(messages as never);
+              const res = await target.callLLM!(messages as never, signal);
               recordInteraction({
                 id: crypto.randomUUID(),
                 timestamp: new Date().toISOString(),

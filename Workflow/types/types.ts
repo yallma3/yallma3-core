@@ -20,6 +20,8 @@ export type NodeExecutionContext = {
   mainLLM?: { option: LLMOption; apiKey: string };
   workflowId?: string;
   tracer?: ExecutionTracer;
+  /** R2 cancellation: cooperative AbortSignal for in-flight node I/O (fetch, LLM calls, MCP). */
+  signal?: AbortSignal;
 };
 export type SourceListOption = {
   key: string;

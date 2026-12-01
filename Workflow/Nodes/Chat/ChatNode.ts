@@ -244,6 +244,7 @@ export function createLLMChatNode(id: number, position: Position): ChatNode {
             messages,
             workflowId: context.workflowId,
             tracer: context.tracer,
+            signal: context.signal,
             caller: {
               source: "workflow_node",
               workflowId: context.workflowId,
@@ -268,7 +269,7 @@ export function createLLMChatNode(id: number, position: Position): ChatNode {
             );
           }
           if (!provider.callLLM) throw new Error(`Provider ${nodeLLM.option.provider} does not support callLLM`);
-          response = await provider.callLLM(messages);
+          response = await provider.callLLM(messages, context.signal);
         } else {
           throw new Error(
             "mainLLM not available in NodeExecutionContext — workspace may not be loaded"

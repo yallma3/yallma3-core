@@ -21,7 +21,7 @@ export const getTools = async (client: Client) => {
   }
 };
 
-export const callTool = async (client: Client, toolCall: ToolCall) => {
+export const callTool = async (client: Client, toolCall: ToolCall, signal?: AbortSignal) => {
   try {
     const toolResponse = await client.callTool(
       {
@@ -29,7 +29,7 @@ export const callTool = async (client: Client, toolCall: ToolCall) => {
         arguments: toolCall.input,
       },
       undefined,
-      { timeout: REQUEST_TIMEOUT_MS }
+      { timeout: REQUEST_TIMEOUT_MS, ...(signal ? { signal } : {}) }
     );
 
     const response = {

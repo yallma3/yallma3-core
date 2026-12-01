@@ -1,4 +1,4 @@
-import { executeFlowRuntime } from "../../Workflow/runtime";
+import { executeFlowRuntime, requestStop } from "../../Workflow/runtime";
 import { FatalMainLLMError } from "../../LLM/LLMRunner";
 import type { LLMSpecTool, Tool } from "../../Models/Tool";
 import type { Workflow } from "../../Models/Workflow";
@@ -20,6 +20,7 @@ async function triggeredPath(
   broadcast?: (data: unknown) => void,
   tracer?: ExecutionTracer,
   taskId?: string,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const repo = WorkspaceRepository.getInstance();
   const currentId = repo.getCurrent();
@@ -34,7 +35,7 @@ async function triggeredPath(
     throw new Error(`Workflow not found: ${workflowId}`);
   }
 
-  const result = await executeFlowRuntime(workflow, ctx, input, triggerData, broadcast, tracer, taskId);
+  const result = await executeFlowRuntime(workflow, ctx, input, triggerData, broadcast, tracer, taskId, signal);
 
   if (result instanceof Error) {
     console.error(`[ToolCalling] Workflow execution failed for ${workflowId}:`, result);
@@ -60,10 +61,11 @@ export async function workflowExecutor(
   broadcast?: (data: unknown) => void,
   tracer?: ExecutionTracer,
   taskId?: string,
+  signal?: AbortSignal,
 ): Promise<{ status: "completed" | "failed"; reason?: string; result?: unknown }> {
   const b = broadcast ?? ctx?.broadcast?.bind(ctx);
   try {
-    const result = await triggeredPath(ctx, workflowId, input, triggerData, b, tracer, taskId);
+    const result = await triggeredPath(ctx, workflowId, input, triggerData, b, tracer, taskId, signal);
     return { status: "completed", result };
   } catch (err) {
     if (err instanceof FatalMainLLMError) throw err;
@@ -103,12 +105,13 @@ export const toolExecutorAttacher = async (ctx: ExecutionContext, tools: Tool[])
           properties: {},
           additionalProperties: true,
         },
-        executor: async (args: Record<string, unknown>) => {
+        executor: async (args: Record<string, unknown>, signal?: AbortSignal) => {
           try {
             const result = await executeMcpTool(
               (mcpTool as Record<string, unknown>).serverName as string,
               normalizedTool.name,
-              args
+              args,
+              signal
             );
             return result;
           } catch (error) {
@@ -139,9 +142,16 @@ export const toolExecutorAttacher = async (ctx: ExecutionContext, tools: Tool[])
           },
           required: ["workflowInput"],
         },
-        executor: async (args: Record<string, unknown>) => {
+        executor: async (args: Record<string, unknown>, signal?: AbortSignal) => {
           const workflowInput = args.workflowInput as string;
-          const result = await workflowExecutor(ctx, workflowID, workflowInput);
+          // Complementary cancellation: the signal aborts in-flight node I/O,
+          // requestStop gates between nodes/layers/turns of the nested run.
+          signal?.addEventListener(
+            "abort",
+            () => requestStop(workflowID),
+            { once: true }
+          );
+          const result = await workflowExecutor(ctx, workflowID, workflowInput, undefined, undefined, undefined, undefined, signal);
           return result.result ?? result;
         },
       };

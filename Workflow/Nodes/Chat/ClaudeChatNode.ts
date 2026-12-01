@@ -203,6 +203,7 @@ export function createNClaudeChatNode(id: number, position: Position): ChatNode 
             "x-api-key": CLAUDE_API_KEY,
           },
           body: JSON.stringify(body),
+          signal: context.signal,
         });
 
         if (!res.ok) {

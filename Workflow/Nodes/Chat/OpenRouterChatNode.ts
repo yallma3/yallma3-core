@@ -195,6 +195,7 @@ export function createNOpenRouterChatNode(
             temperature: 0.7,
             top_p: 1,
           }),
+          signal: context.signal,
         });
 
         if (!res.ok) {

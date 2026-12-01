@@ -396,10 +396,17 @@ function extractJsonLd($: CheerioAPI): unknown[] {
 // ==================== HTTP FETCHING ====================
 
 
-async function fetchHtml(url: string): Promise<string> {
+async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
   const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MB limit
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, 30000);
+  const onParentAbort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else {
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+  }
 
   try {
     const { hostname } = new URL(url);
@@ -413,8 +420,6 @@ async function fetchHtml(url: string): Promise<string> {
         'Accept-Language': 'en-US,en;q=0.9',
       },
     });
-
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -447,14 +452,19 @@ async function fetchHtml(url: string): Promise<string> {
     const html = new TextDecoder().decode(Buffer.concat(chunks));
     return html;
   } catch (error) {
-    clearTimeout(timeoutId);
+    if (signal?.aborted) {
+      throw new Error('Request cancelled by user');
+    }
     if (error instanceof Error) {
-      if (error.name === 'AbortError') {
+      if (timedOut || error.name === 'AbortError') {
         throw new Error('Request timeout after 30 seconds');
       }
       throw error;
     }
     throw new Error('Unknown error occurred while fetching URL');
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -541,7 +551,7 @@ export function createCheerioScraperNode(id: number, position: Position): Cheeri
       try {
         // Fetch HTML
         console.log(`🔍 Fetching HTML from: ${url}`);
-        const html = await fetchHtml(url);
+        const html = await fetchHtml(url, context.signal);
         console.log(`✅ HTML fetched successfully (${html.length} bytes)`);
 
         // Load HTML into Cheerio

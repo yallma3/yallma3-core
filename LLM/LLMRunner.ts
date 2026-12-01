@@ -18,8 +18,8 @@ const PROVIDER_ENDPOINTS = {
   DeepSeek: "https://api.deepseek.com/v1/chat/completions",
 } as const;
 
-export function runLLM(provider: LLMProvider, prompt: string) {
-  return provider.generateText(prompt);
+export function runLLM(provider: LLMProvider, prompt: string, signal?: AbortSignal) {
+  return provider.generateText(prompt, signal);
 }
 
 export function getLLMProvider(llmOption: LLMOption, apiKey: string) {
@@ -149,7 +149,8 @@ async function callLLMWithOption(
   apiKey: string,
   messages: LLMMessage[],
   tracer?: ExecutionTracer,
-  caller?: LLMCallerContext
+  caller?: LLMCallerContext,
+  signal?: AbortSignal
 ): Promise<LLMResponse> {
   let provider = getLLMProvider(option, apiKey);
   if (tracer) {
@@ -160,7 +161,7 @@ async function callLLMWithOption(
     );
   }
   if (!provider.callLLM) throw new Error(`Provider ${option.provider} does not support callLLM`);
-  return provider.callLLM(messages);
+  return provider.callLLM(messages, signal);
 }
 
 /**
@@ -176,6 +177,7 @@ export async function executeWithFallback({
   workflowId,
   tracer,
   caller,
+  signal,
 }: {
   nodeLLM?: { option: LLMOption; apiKey: string };
   mainLLM: { option: LLMOption; apiKey: string };
@@ -183,32 +185,48 @@ export async function executeWithFallback({
   workflowId?: string;
   tracer?: ExecutionTracer;
   caller?: LLMCallerContext;
+  signal?: AbortSignal;
 }): Promise<LLMResponse> {
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("LLM execution aborted");
+    }
+  };
   if (nodeLLM) {
+    throwIfAborted();
     try {
       return await callLLMWithOption(
         nodeLLM.option,
         nodeLLM.apiKey,
         messages,
         tracer,
-        caller ?? { source: "workflow_node", workflowId, action: "node_llm" }
+        caller ?? { source: "workflow_node", workflowId, action: "node_llm" },
+        signal
       );
     } catch (err) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : (err as Error);
+      }
       console.warn(
         `[executeWithFallback] Node LLM failed (workflow ${workflowId}), falling back to Main LLM:`,
         err
       );
     }
   }
+  throwIfAborted();
   try {
     return await callLLMWithOption(
       mainLLM.option,
       mainLLM.apiKey,
       messages,
       tracer,
-      caller ?? { source: "workflow_node", workflowId, action: "main_llm_fallback" }
+      caller ?? { source: "workflow_node", workflowId, action: "main_llm_fallback" },
+      signal
     );
   } catch (err) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : (err as Error);
+    }
     throw new FatalMainLLMError(
       `Main LLM failed during execution (workflow ${workflowId}): ${(err as Error).message}`
     );

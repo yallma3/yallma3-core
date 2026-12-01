@@ -216,6 +216,7 @@ export function createEmbeddingNode(
 
         const response = await fetch(url, {
           method: "POST",
+          signal: context.signal,
           headers: {
             "Content-Type": "application/json",
           },

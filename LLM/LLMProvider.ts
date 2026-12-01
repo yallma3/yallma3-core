@@ -1,5 +1,11 @@
 import type { LLMSpecTool, ToolCall } from "../Models/Tool";
 import { Helper } from "../Utils/Helper";
+import {
+  executeToolWithCancellation,
+  formatOpenAIToolMessage,
+  formatClaudeToolResult,
+  formatGeminiFunctionResponse,
+} from "./ToolExecutionHelper";
 import type {
   LLMMessage,
   LLMResponse,
@@ -62,44 +68,18 @@ export class OpenAIProvider implements LLMProvider {
   /**
    * Execute tools and return tool messages
    */
-  private async executeTools(toolCalls: ToolCall[]): Promise<LLMMessage[]> {
+  private async executeTools(
+    toolCalls: ToolCall[],
+    signal?: AbortSignal
+  ): Promise<LLMMessage[]> {
     const toolMessages: LLMMessage[] = [];
 
     for (const call of toolCalls) {
       const tool = this.tools.find((t) => t.name === call.name);
-      if (!tool?.executor) {
-        console.warn(`Tool ${call.name} not found or has no executor`);
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify({ error: `Tool ${call.name} not found` }),
-        });
-        continue;
-      }
-
-      try {
-        // Add timeout protection
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Tool execution timeout")), 30000)
-        );
-        const result = await Promise.race([
-          tool.executor(call.input),
-          timeoutPromise,
-        ]);
-
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify(result),
-        });
-      } catch (error) {
-        console.error(`Tool ${call.name} execution failed:`, error);
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify({ error: String(error) }),
-        });
-      }
+      const outcome = await executeToolWithCancellation(tool, call, {
+        parentSignal: signal,
+      });
+      toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
     return toolMessages;
@@ -108,7 +88,7 @@ export class OpenAIProvider implements LLMProvider {
   /**
    * Unified entry point for generating text or running tool calls automatically
    */
-  async generateText(prompt: string): Promise<string> {
+  async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
@@ -117,7 +97,17 @@ export class OpenAIProvider implements LLMProvider {
 
     try {
       while (iteration < maxIterations) {
-        const response = await this.callLLM(messages);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
+        const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -126,7 +116,7 @@ export class OpenAIProvider implements LLMProvider {
         }
 
         // Execute tools and prepare for next iteration
-        const toolMessages = await this.executeTools(response.toolCalls);
+        const toolMessages = await this.executeTools(response.toolCalls, signal);
 
         // Build conversation history for next call
         messages = [
@@ -158,7 +148,7 @@ export class OpenAIProvider implements LLMProvider {
   /**
    * Makes a raw call to the OpenAI API
    */
-  async callLLM(messages: LLMMessage[]): Promise<LLMResponse> {
+  async callLLM(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse> {
     this.lastUsage = undefined;
     const body: Record<string, unknown> = {
       model: this.model,
@@ -185,6 +175,7 @@ export class OpenAIProvider implements LLMProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {
@@ -252,19 +243,18 @@ export class GroqProvider implements LLMProvider {
   /**
    * Execute tools and return tool messages
    */
-  private async executeTools(toolCalls: ToolCall[]): Promise<LLMMessage[]> {
+  private async executeTools(
+    toolCalls: ToolCall[],
+    signal?: AbortSignal
+  ): Promise<LLMMessage[]> {
     const toolMessages: LLMMessage[] = [];
 
     for (const call of toolCalls) {
       const tool = this.tools.find((t) => t.name === call.name);
-      if (!tool?.executor) continue;
-      const result = await tool.executor(call.input);
-
-      toolMessages.push({
-        role: "tool",
-        tool_call_id: call.id,
-        content: JSON.stringify(result),
+      const outcome = await executeToolWithCancellation(tool, call, {
+        parentSignal: signal,
       });
+      toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
     return toolMessages;
@@ -273,7 +263,7 @@ export class GroqProvider implements LLMProvider {
   /**
    * Unified entry point for generating text or running tool calls automatically
    */
-  async generateText(prompt: string): Promise<string> {
+  async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
@@ -282,7 +272,17 @@ export class GroqProvider implements LLMProvider {
 
     try {
       while (iteration < maxIterations) {
-        const response = await this.callLLM(messages);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
+        const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -291,7 +291,7 @@ export class GroqProvider implements LLMProvider {
         }
 
         // Execute tools and prepare for next iteration
-        const toolMessages = await this.executeTools(response.toolCalls);
+        const toolMessages = await this.executeTools(response.toolCalls, signal);
 
         // Build conversation history for next call
         messages = [
@@ -323,7 +323,7 @@ export class GroqProvider implements LLMProvider {
   /**
    * Makes a raw call to the Groq API
    */
-  async callLLM(messages: LLMMessage[]): Promise<LLMResponse> {
+  async callLLM(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse> {
     this.lastUsage = undefined;
     const body: Record<string, unknown> = {
       model: this.model,
@@ -352,6 +352,7 @@ export class GroqProvider implements LLMProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {
@@ -421,19 +422,18 @@ export class OpenRouterProvider implements LLMProvider {
   /**
    * Execute tools and return tool messages
    */
-  private async executeTools(toolCalls: ToolCall[]): Promise<LLMMessage[]> {
+  private async executeTools(
+    toolCalls: ToolCall[],
+    signal?: AbortSignal
+  ): Promise<LLMMessage[]> {
     const toolMessages: LLMMessage[] = [];
 
     for (const call of toolCalls) {
       const tool = this.tools.find((t) => t.name === call.name);
-      if (!tool?.executor) continue;
-      const result = await tool.executor(call.input);
-
-      toolMessages.push({
-        role: "tool",
-        tool_call_id: call.id,
-        content: JSON.stringify(result),
+      const outcome = await executeToolWithCancellation(tool, call, {
+        parentSignal: signal,
       });
+      toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
     return toolMessages;
@@ -442,7 +442,7 @@ export class OpenRouterProvider implements LLMProvider {
   /**
    * Unified entry point for generating text or running tool calls automatically
    */
-  async generateText(prompt: string): Promise<string> {
+  async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
@@ -451,7 +451,17 @@ export class OpenRouterProvider implements LLMProvider {
 
     try {
       while (iteration < maxIterations) {
-        const response = await this.callLLM(messages);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
+        const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -460,7 +470,7 @@ export class OpenRouterProvider implements LLMProvider {
         }
 
         // Execute tools and prepare for next iteration
-        const toolMessages = await this.executeTools(response.toolCalls);
+        const toolMessages = await this.executeTools(response.toolCalls, signal);
 
         // Build conversation history for next call
         messages = [
@@ -492,7 +502,7 @@ export class OpenRouterProvider implements LLMProvider {
   /**
    * Makes a raw call to the OpenRouter API
    */
-  async callLLM(messages: LLMMessage[]): Promise<LLMResponse> {
+  async callLLM(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse> {
     this.lastUsage = undefined;
     const body: Record<string, unknown> = {
       model: this.model,
@@ -519,6 +529,7 @@ export class OpenRouterProvider implements LLMProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {
@@ -586,21 +597,17 @@ export class GeminiProvider implements LLMProvider {
    * Execute tools and return tool results for Gemini format
    */
   private async executeTools(
-    toolCalls: ToolCall[]
+    toolCalls: ToolCall[],
+    signal?: AbortSignal
   ): Promise<Record<string, unknown>[]> {
     const toolResults: Record<string, unknown>[] = [];
 
     for (const call of toolCalls) {
       const tool = this.tools.find((t) => t.name === call.name);
-      if (!tool?.executor) continue;
-      const result = await tool.executor(call.input);
-
-      toolResults.push({
-        functionResponse: {
-          name: call.name,
-          response: result,
-        },
+      const outcome = await executeToolWithCancellation(tool, call, {
+        parentSignal: signal,
       });
+      toolResults.push(formatGeminiFunctionResponse(call.name, outcome));
     }
 
     return toolResults;
@@ -609,7 +616,7 @@ export class GeminiProvider implements LLMProvider {
   /**
    * Unified entry point for generating text or running tool calls automatically
    */
-  async generateText(prompt: string): Promise<string> {
+  async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
@@ -618,7 +625,17 @@ export class GeminiProvider implements LLMProvider {
 
     try {
       while (iteration < maxIterations) {
-        const response = await this.callLLM(messages);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
+        const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -627,7 +644,7 @@ export class GeminiProvider implements LLMProvider {
         }
 
         // Execute tools and prepare for next iteration
-        const toolResults = await this.executeTools(response.toolCalls);
+        const toolResults = await this.executeTools(response.toolCalls, signal);
 
         // Build conversation history for next call (Gemini format)
         messages = [
@@ -661,7 +678,7 @@ export class GeminiProvider implements LLMProvider {
   /**
    * Makes a raw call to the Gemini API
    */
-  async callLLM(messages: LLMMessage[]): Promise<LLMResponse> {
+  async callLLM(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse> {
     this.lastUsage = undefined;
     const body: Record<string, unknown> = {
       contents: messages.map((msg) => ({
@@ -696,6 +713,7 @@ export class GeminiProvider implements LLMProvider {
         "x-goog-api-key": this.apiKey,
       },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {
@@ -774,23 +792,20 @@ export class ClaudeProvider implements LLMProvider {
   /**
    * Execute tools and return tool messages for Claude format
    */
-  private async executeTools(toolCalls: ToolCall[]): Promise<LLMMessage[]> {
+  private async executeTools(
+    toolCalls: ToolCall[],
+    signal?: AbortSignal
+  ): Promise<LLMMessage[]> {
     const toolMessages: LLMMessage[] = [];
 
     for (const call of toolCalls) {
       const tool = this.tools.find((t) => t.name === call.name);
-      if (!tool?.executor) continue;
-      const result = await tool.executor(call.input);
-
+      const outcome = await executeToolWithCancellation(tool, call, {
+        parentSignal: signal,
+      });
       toolMessages.push({
         role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: call.id,
-            content: JSON.stringify(result),
-          },
-        ],
+        content: [formatClaudeToolResult(call.id, outcome)],
       } as unknown as LLMMessage);
     }
 
@@ -800,7 +815,7 @@ export class ClaudeProvider implements LLMProvider {
   /**
    * Unified entry point for generating text or running tool calls automatically
    */
-  async generateText(prompt: string): Promise<string> {
+  async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
@@ -809,7 +824,17 @@ export class ClaudeProvider implements LLMProvider {
 
     try {
       while (iteration < maxIterations) {
-        const response = await this.callLLM(messages);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
+        const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -818,7 +843,7 @@ export class ClaudeProvider implements LLMProvider {
         }
 
         // Execute tools and prepare for next iteration
-        const toolMessages = await this.executeTools(response.toolCalls);
+        const toolMessages = await this.executeTools(response.toolCalls, signal);
 
         // Build conversation history for next call (Claude format)
         messages = [
@@ -849,7 +874,7 @@ export class ClaudeProvider implements LLMProvider {
   /**
    * Makes a raw call to the Claude API
    */
-  async callLLM(messages: LLMMessage[]): Promise<LLMResponse> {
+  async callLLM(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse> {
     this.lastUsage = undefined;
     const body: Record<string, unknown> = {
       model: this.model,
@@ -874,6 +899,7 @@ export class ClaudeProvider implements LLMProvider {
         "x-api-key": `${this.apiKey}`,
       },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {
@@ -951,43 +977,18 @@ export class OllamaProvider implements LLMProvider {
   /**
    * Execute tools and return tool messages
    */
-  private async executeTools(toolCalls: ToolCall[]): Promise<LLMMessage[]> {
+  private async executeTools(
+    toolCalls: ToolCall[],
+    signal?: AbortSignal
+  ): Promise<LLMMessage[]> {
     const toolMessages: LLMMessage[] = [];
 
     for (const call of toolCalls) {
       const tool = this.tools.find((t) => t.name === call.name);
-      if (!tool?.executor) {
-        console.warn(`Tool ${call.name} not found or has no executor`);
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify({ error: `Tool ${call.name} not found` }),
-        });
-        continue;
-      }
-
-      try {
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Tool execution timeout")), 30000)
-        );
-        const result = await Promise.race([
-          tool.executor(call.input),
-          timeoutPromise,
-        ]);
-
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify(result),
-        });
-      } catch (error) {
-        console.error(`Tool ${call.name} execution failed:`, error);
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify({ error: String(error) }),
-        });
-      }
+      const outcome = await executeToolWithCancellation(tool, call, {
+        parentSignal: signal,
+      });
+      toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
     return toolMessages;
@@ -996,7 +997,7 @@ export class OllamaProvider implements LLMProvider {
   /**
    * Unified entry point for generating text or running tool calls automatically
    */
-  async generateText(prompt: string): Promise<string> {
+  async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10;
@@ -1005,14 +1006,24 @@ export class OllamaProvider implements LLMProvider {
 
     try {
       while (iteration < maxIterations) {
-        const response = await this.callLLM(messages);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
+        const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         if (!response.toolCalls || response.toolCalls.length === 0) {
           return response.content || "";
         }
 
-        const toolMessages = await this.executeTools(response.toolCalls);
+        const toolMessages = await this.executeTools(response.toolCalls, signal);
 
         messages = [
           ...messages,
@@ -1042,8 +1053,11 @@ export class OllamaProvider implements LLMProvider {
 
   /**
    * Makes a raw call to the Ollama API using the official SDK
+   * Ollama SDK v0.6 exposes no AbortSignal hook (Phase 2 documented exception):
+   * in-flight chats cannot be interrupted at the HTTP layer — cancellation is
+   * enforced at the generateText loop top and via executeToolWithCancellation.
    */
-  async callLLM(messages: LLMMessage[]): Promise<LLMResponse> {
+  async callLLM(messages: LLMMessage[], _signal?: AbortSignal): Promise<LLMResponse> {
     this.lastUsage = undefined;
     try {
       // Convert messages to Ollama format
@@ -1155,49 +1169,24 @@ export class DeepSeekProvider implements LLMProvider {
     this.tools = tools;
   }
 
-  private async executeTools(toolCalls: ToolCall[]): Promise<LLMMessage[]> {
+  private async executeTools(
+    toolCalls: ToolCall[],
+    signal?: AbortSignal
+  ): Promise<LLMMessage[]> {
     const toolMessages: LLMMessage[] = [];
 
     for (const call of toolCalls) {
       const tool = this.tools.find((t) => t.name === call.name);
-      if (!tool?.executor) {
-        console.warn(`Tool ${call.name} not found or has no executor`);
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify({ error: `Tool ${call.name} not found` }),
-        });
-        continue;
-      }
-
-      try {
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Tool execution timeout")), 30000)
-        );
-        const result = await Promise.race([
-          tool.executor(call.input),
-          timeoutPromise,
-        ]);
-
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify(result),
-        });
-      } catch (error) {
-        console.error(`Tool ${call.name} execution failed:`, error);
-        toolMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: JSON.stringify({ error: String(error) }),
-        });
-      }
+      const outcome = await executeToolWithCancellation(tool, call, {
+        parentSignal: signal,
+      });
+      toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
     return toolMessages;
   }
 
-  async generateText(prompt: string): Promise<string> {
+  async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10;
@@ -1206,14 +1195,24 @@ export class DeepSeekProvider implements LLMProvider {
 
     try {
       while (iteration < maxIterations) {
-        const response = await this.callLLM(messages);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
+        const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         if (!response.toolCalls || response.toolCalls.length === 0) {
           return response.content || "";
         }
 
-        const toolMessages = await this.executeTools(response.toolCalls);
+        const toolMessages = await this.executeTools(response.toolCalls, signal);
 
         messages = [
           ...messages,
@@ -1241,7 +1240,7 @@ export class DeepSeekProvider implements LLMProvider {
     }
   }
 
-  async callLLM(messages: LLMMessage[]): Promise<LLMResponse> {
+  async callLLM(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse> {
     this.lastUsage = undefined;
     const body: Record<string, unknown> = {
       model: this.model,
@@ -1270,6 +1269,7 @@ export class DeepSeekProvider implements LLMProvider {
         Authorization: `Bearer ${this.apiKey}`,
       },
       body: JSON.stringify(body),
+      signal,
     });
 
     if (!res.ok) {

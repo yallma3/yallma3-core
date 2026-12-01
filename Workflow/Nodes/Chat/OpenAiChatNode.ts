@@ -199,6 +199,7 @@ export function creatOpenAIChatNode(id: number, position: Position): ChatNode {
             frequency_penalty: 0,
             presence_penalty: 0,
           }),
+          signal: context.signal,
         });
 
         if (!res.ok) {

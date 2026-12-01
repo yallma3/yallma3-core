@@ -30,6 +30,9 @@ import type { WorkspaceOutputV2, WorkspaceTaskBlueprint, WorkspaceTaskResult } f
 export class MainAgentV1 implements MainAgent {
   version = "2.0.0";
   private aborted = false;
+  // R2 hybrid abort: boolean flag for between-turn checks (setAbortChecker),
+  // AbortSignal for cancelling in-flight LLM calls and tool execution.
+  private abortController = new AbortController();
   private currentWorkflowId: string | null = null;
   private workspaceId: string;
   private tracer = new ExecutionTracer();
@@ -113,6 +116,7 @@ export class MainAgentV1 implements MainAgent {
 
     let step = 1;
 
+    try {
     for (let layerIdx = 0; layerIdx < layers.length; layerIdx++) {
       const layer = layers[layerIdx];
       if (this.aborted) break;
@@ -375,12 +379,17 @@ export class MainAgentV1 implements MainAgent {
       step++;
     }
 
+    } catch (err) {
+      if (!this.aborted) throw err;
+    }
+
     await this.finalize(layers, results, taskStatuses);
     return results;
   }
 
-  async abort(): Promise<void> {
+  async abort(reason?: string): Promise<void> {
     this.aborted = true;
+    this.abortController.abort(new Error(reason || "USER_ABORTED"));
     if (this.currentWorkflowId) {
       requestStop(this.currentWorkflowId);
     }
@@ -531,7 +540,8 @@ export class MainAgentV1 implements MainAgent {
         wrappedLLM,
         task,
         this.workspaceData.workflows,
-        this.workspaceData.agents
+        this.workspaceData.agents,
+        this.abortController.signal
       );
 
       if (bestFit) {
@@ -699,7 +709,7 @@ export class MainAgentV1 implements MainAgent {
         modelName: this.workspaceData.mainLLM.model.name,
       }
     );
-    return analyzeTaskCore(wrappedLLM, task, context);
+    return analyzeTaskCore(wrappedLLM, task, context, this.abortController.signal);
   }
 
   private async createAgentPlan(
@@ -723,7 +733,13 @@ export class MainAgentV1 implements MainAgent {
     );
 
     try {
-      const plan = await planAgenticTask(wrappedLLM, coreAnalysis, task, context);
+      const plan = await planAgenticTask(
+        wrappedLLM,
+        coreAnalysis,
+        task,
+        context,
+        this.abortController.signal
+      );
 
       this.emitSuccessRaw(
         "Agent plan created successfully",
@@ -777,6 +793,7 @@ export class MainAgentV1 implements MainAgent {
       runtime.setRetryContext(retryIteration, correctiveSuggestions);
     }
     runtime.setAbortChecker(() => this.aborted);
+    runtime.setAbortSignal(this.abortController.signal);
     try {
       result = await runtime.run();
     } catch (e) {

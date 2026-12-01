@@ -211,6 +211,7 @@ export function createArxivScraperNode(
         try {
           const response = await fetch(apiUrl, {
             method: "GET",
+            signal: context.signal,
             headers: {
               "User-Agent": "Mozilla/5.0 (compatible; ArxivScraper/1.0)",
             },
@@ -231,6 +232,9 @@ export function createArxivScraperNode(
 
           return papers;
         } catch (error) {
+          if (context.signal?.aborted) {
+            throw error instanceof Error ? error : new Error("ArXiv request aborted");
+          }
           console.error("ArXiv API fetch failed:", error);
           console.log("Returning mock data for testing...");
           return [
@@ -258,6 +262,9 @@ export function createArxivScraperNode(
           [n.id * 100 + 3]: papers.length,
         };
       } catch (err) {
+        if (context.signal?.aborted) {
+          throw err instanceof Error ? err : new Error("ArXiv request aborted");
+        }
          console.error(" Arxiv Scraper Error:", err);
         return {
           [n.id * 100 + 2]: JSON.stringify([]),

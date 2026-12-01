@@ -352,6 +352,8 @@ async function sendEmail(config: EmailConfig, message: EmailMessage) {
     console.log("✅ SMTP connection verified successfully");
 
     // Send the email
+    // R2 cancellation exception: nodemailer's sendMail has no AbortSignal support;
+    // SMTP delivery is bounded by the transport's connection/socket timeouts.
     const info = await transporter.sendMail({
       from: message.from,
       to: message.to,
