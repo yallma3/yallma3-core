@@ -132,9 +132,16 @@ export async function executeToolWithCancellation(
  * Formats a normalized ToolExecutionResult into OpenAI / Ollama / DeepSeek tool message shape.
  */
 export function formatOpenAIToolMessage(callId: string, outcome: ToolExecutionResult): LLMMessage {
-  const content = outcome.success
-    ? JSON.stringify(outcome.result)
-    : JSON.stringify({ error: outcome.error });
+  let content: string;
+  if (outcome.success) {
+    try {
+      content = JSON.stringify(outcome.result);
+    } catch (err) {
+      content = JSON.stringify({ error: `Tool result serialization failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  } else {
+    content = JSON.stringify({ error: outcome.error });
+  }
 
   return {
     role: "tool",
@@ -150,15 +157,24 @@ export function formatClaudeToolResult(
   callId: string,
   outcome: ToolExecutionResult
 ): { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean } {
-  const content = outcome.success
-    ? JSON.stringify(outcome.result)
-    : JSON.stringify({ error: outcome.error });
+  let content: string;
+  let isError = !outcome.success;
+  if (outcome.success) {
+    try {
+      content = JSON.stringify(outcome.result);
+    } catch (err) {
+      content = JSON.stringify({ error: `Tool result serialization failed: ${err instanceof Error ? err.message : String(err)}` });
+      isError = true;
+    }
+  } else {
+    content = JSON.stringify({ error: outcome.error });
+  }
 
   return {
     type: "tool_result",
     tool_use_id: callId,
     content,
-    is_error: !outcome.success,
+    is_error: isError,
   };
 }
 

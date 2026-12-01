@@ -399,9 +399,14 @@ function extractJsonLd($: CheerioAPI): unknown[] {
 async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
   const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MB limit
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  let timedOut = false;
+  const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, 30000);
   const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else {
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+  }
 
   try {
     const { hostname } = new URL(url);
@@ -415,9 +420,6 @@ async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
         'Accept-Language': 'en-US,en;q=0.9',
       },
     });
-
-    clearTimeout(timeoutId);
-    signal?.removeEventListener("abort", onParentAbort);
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
@@ -450,15 +452,19 @@ async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
     const html = new TextDecoder().decode(Buffer.concat(chunks));
     return html;
   } catch (error) {
-    clearTimeout(timeoutId);
-    signal?.removeEventListener("abort", onParentAbort);
+    if (signal?.aborted) {
+      throw new Error('Request cancelled by user');
+    }
     if (error instanceof Error) {
-      if (error.name === 'AbortError') {
+      if (timedOut || error.name === 'AbortError') {
         throw new Error('Request timeout after 30 seconds');
       }
       throw error;
     }
     throw new Error('Unknown error occurred while fetching URL');
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", onParentAbort);
   }
 }
 

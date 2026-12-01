@@ -417,13 +417,18 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
 
             const wsCtx = new WebSocketContext(ws, broadcast);
             wsCtx.requestId = data.requestId;
+            const agent = createMainAgent(data.data, wsCtx);
+            currentWorkspaceAgent = agent;
             try {
-              currentWorkspaceAgent = createMainAgent(data.data, wsCtx);
-              await currentWorkspaceAgent.run();
+              await agent.run();
             } catch (error) {
               const errorMessage = error instanceof Error ? error.message : String(error);
               console.error("Workspace execution error:", errorMessage);
               sendCommandError(ws, data.type, 'EXECUTION_ERROR', `Workspace execution failed: ${errorMessage}`, data.requestId);
+            } finally {
+              if (currentWorkspaceAgent === agent) {
+                currentWorkspaceAgent = null;
+              }
             }
             break;
           }

@@ -225,6 +225,7 @@ export function createPDFDownloaderNode(
       }
 
       for (let i = 0; i < papers.length; i++) {
+        if (context.signal?.aborted) break;
         const paper = papers[i];
         const pdfUrl = paper.pdfUrl;
 
@@ -273,6 +274,18 @@ export function createPDFDownloaderNode(
             `✅ Downloaded: ${result.filename} (${result.fileSize}KB) -> ${result.filePath}`
           );
         } catch (error) {
+          if (context.signal?.aborted) {
+            downloadResults.push({
+              index: i,
+              arxivId: paper.arxivId || `paper_${i}`,
+              title: paper.title || "Unknown",
+              status: "failed",
+              error: "Download cancelled by user",
+              filePath: "",
+              fileSize: 0,
+            });
+            break;
+          }
           const errorResult = {
             index: i,
             arxivId: paper.arxivId || `paper_${i}`,
@@ -289,7 +302,17 @@ export function createPDFDownloaderNode(
         }
 
         if (i < papers.length - 1 && downloadDelay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, downloadDelay));
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, downloadDelay);
+            if (context.signal) {
+              const onAbort = () => {
+                clearTimeout(timer);
+                reject(new Error("Download cancelled by user"));
+              };
+              if (context.signal.aborted) onAbort();
+              else context.signal.addEventListener("abort", onAbort, { once: true });
+            }
+          }).catch(() => {});
         }
       }
 

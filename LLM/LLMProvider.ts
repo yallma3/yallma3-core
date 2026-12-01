@@ -103,6 +103,11 @@ export class OpenAIProvider implements LLMProvider {
             : new Error("LLM generation aborted");
         }
         const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -273,6 +278,11 @@ export class GroqProvider implements LLMProvider {
             : new Error("LLM generation aborted");
         }
         const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -447,6 +457,11 @@ export class OpenRouterProvider implements LLMProvider {
             : new Error("LLM generation aborted");
         }
         const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -616,6 +631,11 @@ export class GeminiProvider implements LLMProvider {
             : new Error("LLM generation aborted");
         }
         const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -810,6 +830,11 @@ export class ClaudeProvider implements LLMProvider {
             : new Error("LLM generation aborted");
         }
         const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         // If no tool calls, return the content
@@ -987,6 +1012,11 @@ export class OllamaProvider implements LLMProvider {
             : new Error("LLM generation aborted");
         }
         const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         if (!response.toolCalls || response.toolCalls.length === 0) {
@@ -1171,6 +1201,11 @@ export class DeepSeekProvider implements LLMProvider {
             : new Error("LLM generation aborted");
         }
         const response = await this.callLLM(messages, signal);
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : new Error("LLM generation aborted");
+        }
         cumulativeUsage = accumulateUsage(cumulativeUsage, response.usage);
 
         if (!response.toolCalls || response.toolCalls.length === 0) {

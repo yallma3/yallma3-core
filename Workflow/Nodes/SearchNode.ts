@@ -729,6 +729,9 @@ async function executeWebSearch(
         await new Promise((resolve) => setTimeout(resolve, 3000));
       }
     } catch (error) {
+      if (signal?.aborted) {
+        throw error instanceof Error ? error : new Error("Search aborted by user");
+      }
       console.warn(`  [Tavily] Error searching "${query}":`, error);
       continue;
     }

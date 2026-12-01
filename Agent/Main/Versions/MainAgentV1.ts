@@ -116,6 +116,7 @@ export class MainAgentV1 implements MainAgent {
 
     let step = 1;
 
+    try {
     for (let layerIdx = 0; layerIdx < layers.length; layerIdx++) {
       const layer = layers[layerIdx];
       if (this.aborted) break;
@@ -376,6 +377,10 @@ export class MainAgentV1 implements MainAgent {
       }
 
       step++;
+    }
+
+    } catch (err) {
+      if (!this.aborted) throw err;
     }
 
     await this.finalize(layers, results, taskStatuses);

@@ -318,6 +318,9 @@ export function createDataGenerationNode(
         let failed = 0;
 
         for (let i = 0; i < topics.length; i++) {
+          if (context.signal?.aborted) {
+            throw new Error("Data generation aborted by user");
+          }
           const topic = topics[i];
 
           if (!topic || typeof topic !== "string") {
@@ -365,6 +368,9 @@ export function createDataGenerationNode(
               );
             }
           } catch (error) {
+            if (context.signal?.aborted) {
+              throw error instanceof Error ? error : new Error("Data generation aborted by user");
+            }
             failed++;
             console.error(
               `[Data Generation Node ${id}] ✗ Error generating data for "${topic}":`,

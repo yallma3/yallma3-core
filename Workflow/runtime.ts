@@ -435,7 +435,7 @@ export const executeFlowRuntime = async (
         }
 
         const userText = String(userInputValue);
-        if (isStopped(workflowId)) break;
+        if (isStopped(workflowId) || signal?.aborted) break;
         const gcExtra: Record<number, unknown> = {};
         if (gcPromptLoopSocketId !== undefined) gcExtra[gcPromptLoopSocketId] = userText;
         await executeNodeWithInputs(chatNodeId, gcExtra);
@@ -490,7 +490,7 @@ export const executeFlowRuntime = async (
             }
 
             for (const downId of orderedLoopBody) {
-              if (isStopped(workflowId)) break;
+              if (isStopped(workflowId) || signal?.aborted) break;
               skippedNodes.delete(downId);
               results.delete(downId);
               await executeNode(downId);
@@ -524,6 +524,10 @@ export const executeFlowRuntime = async (
     }
 
     stopRegistry.delete(workflowId);
+
+    if (signal?.aborted) {
+      throw new Error("Workflow aborted by user");
+    }
 
     const lastNodeId = executionLayers[executionLayers.length - 1]?.[0] || 0;
     const finalResult = results.get(lastNodeId);

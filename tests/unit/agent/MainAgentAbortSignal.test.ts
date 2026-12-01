@@ -374,9 +374,11 @@ describe("WebSocket dispatch & abortActiveExecution", () => {
   });
 
   beforeEach(() => {
+    let resolveRun: (() => void) | null = null;
+    const runPromise = new Promise((resolve) => { resolveRun = resolve as () => void; });
     fakeAgent = {
-      run: vi.fn().mockResolvedValue({}),
-      abort: vi.fn().mockResolvedValue(undefined),
+      run: vi.fn().mockReturnValue(runPromise),
+      abort: vi.fn().mockImplementation(() => { resolveRun?.(); return Promise.resolve(); }),
     };
     vi.mocked(createMainAgent).mockReturnValue({
       version: "1.0.0",
@@ -386,7 +388,7 @@ describe("WebSocket dispatch & abortActiveExecution", () => {
   });
 
   it("abort_workspace dispatch cleanly triggers abort() and replies workspace_aborted", async () => {
-    await message(
+    void message(
       JSON.stringify({ type: "run_workspace", requestId: "r1", data: { id: "ws" } })
     );
     await vi.waitFor(() => expect(createMainAgent).toHaveBeenCalled());
@@ -405,7 +407,7 @@ describe("WebSocket dispatch & abortActiveExecution", () => {
   });
 
   it("abortActiveExecution(reason) terminates the active workspace workload", async () => {
-    await message(
+    void message(
       JSON.stringify({ type: "run_workspace", requestId: "r3", data: { id: "ws" } })
     );
     await vi.waitFor(() => expect(createMainAgent).toHaveBeenCalled());

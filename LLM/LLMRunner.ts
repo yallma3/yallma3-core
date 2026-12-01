@@ -187,7 +187,13 @@ export async function executeWithFallback({
   caller?: LLMCallerContext;
   signal?: AbortSignal;
 }): Promise<LLMResponse> {
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("LLM execution aborted");
+    }
+  };
   if (nodeLLM) {
+    throwIfAborted();
     try {
       return await callLLMWithOption(
         nodeLLM.option,
@@ -198,12 +204,16 @@ export async function executeWithFallback({
         signal
       );
     } catch (err) {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : (err as Error);
+      }
       console.warn(
         `[executeWithFallback] Node LLM failed (workflow ${workflowId}), falling back to Main LLM:`,
         err
       );
     }
   }
+  throwIfAborted();
   try {
     return await callLLMWithOption(
       mainLLM.option,
@@ -214,6 +224,9 @@ export async function executeWithFallback({
       signal
     );
   } catch (err) {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : (err as Error);
+    }
     throw new FatalMainLLMError(
       `Main LLM failed during execution (workflow ${workflowId}): ${(err as Error).message}`
     );
