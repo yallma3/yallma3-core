@@ -293,21 +293,17 @@ export class Yallma3GenOneAgentRuntime {
     this.correctiveSuggestions = correctiveSuggestions;
   }
 
-  private abortChecker: (() => boolean) | null = null;
-
-  setAbortChecker(fn: () => boolean) {
-    this.abortChecker = fn;
-  }
-
   private abortSignal?: AbortSignal;
 
-  /** R2: in-flight cancellation — the signal is forwarded into every generateText call. */
+  /** Unified cancellation: the signal gates between turns and cancels in-flight generateText calls. */
   setAbortSignal(signal: AbortSignal) {
     this.abortSignal = signal;
   }
 
-  private checkAbort() {
-    if (this.abortChecker?.()) throw new Error("Agent execution aborted");
+  private ensureNotAborted() {
+    if (this.abortSignal?.aborted || this.ctx.aborted) {
+      throw new Error("Agent execution aborted");
+    }
   }
 
   /**
@@ -344,13 +340,13 @@ export class Yallma3GenOneAgentRuntime {
 
         // Step 1: Agent generates output
         const prompt = this.buildPrompt(iteration, output, feedback);
-        this.checkAbort();
+        this.ensureNotAborted();
         output = await this.llm.generateText(prompt, this.abortSignal);
         console.log(`🧠 Agent Response [${this.agent.name}]:\n`, output);
 
         // Step 2: Review the output
         const reviewPrompt = this.buildReviewPrompt(output);
-        this.checkAbort();
+        this.ensureNotAborted();
         const reviewRaw = await this.llm.generateText(reviewPrompt, this.abortSignal);
 
         const parsedReview = Helper.JsonParser.safeParse<Review>(reviewRaw);

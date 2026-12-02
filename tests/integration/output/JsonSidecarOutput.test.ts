@@ -51,8 +51,18 @@ vi.mock("fs/promises", () => ({
 
 function createMockContext() {
   const sentMessages: unknown[] = [];
+  const abortController = new AbortController();
   const ctx: ExecutionContext = {
     requestId: "req-sidecar-1",
+    get signal() { return abortController.signal; },
+    get aborted() { return abortController.signal.aborted; },
+    abort: (reason?: unknown) => {
+      if (!abortController.signal.aborted) abortController.abort(reason);
+    },
+    onAbort: (handler: () => void) => {
+      abortController.signal.addEventListener("abort", handler, { once: true });
+      return () => abortController.signal.removeEventListener("abort", handler);
+    },
     send: vi.fn(async (msg) => {
       sentMessages.push(msg);
     }),
@@ -825,6 +835,22 @@ describe("Integration: YALLMA3_OUTPUT_JSON Sidecar Generation", () => {
       errorCategory: "CONFIGURATION_ERROR",
     });
     expect(payload.diagnostics.rootCauses[0].message).toContain("Workspace must have at least one task");
+
+    // Verify the validation failure is recorded as a failed system step in the tracer
+    const validationStep = (
+      payload.telemetry.steps as Array<{
+        type: string;
+        name: string;
+        status: string;
+        details?: unknown;
+      }>
+    ).find((step) => step.name === "Workspace validation");
+    expect(validationStep).toBeDefined();
+    expect(validationStep).toMatchObject({
+      type: "system",
+      status: "failed",
+    });
+    expect(String(validationStep!.details)).toContain("Workspace must have at least one task");
 
     // Verify error event was sent
     const errorMsg = (

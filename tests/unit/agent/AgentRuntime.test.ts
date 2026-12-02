@@ -246,7 +246,17 @@ describe('Yallma3GenOneAgentRuntime', () => {
       sockets: [],
     };
 
+    const abortController = new AbortController();
     mockCtx = {
+      get signal() { return abortController.signal; },
+      get aborted() { return abortController.signal.aborted; },
+      abort: (reason?: unknown) => {
+        if (!abortController.signal.aborted) abortController.abort(reason);
+      },
+      onAbort: (handler: () => void) => {
+        abortController.signal.addEventListener("abort", handler, { once: true });
+        return () => abortController.signal.removeEventListener("abort", handler);
+      },
       send: vi.fn(),
       onMessage: vi.fn(),
       onClose: vi.fn(() => () => {}),

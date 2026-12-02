@@ -1,4 +1,4 @@
-import { executeFlowRuntime, requestStop } from "../../Workflow/runtime";
+import { executeFlowRuntime } from "../../Workflow/runtime";
 import { FatalMainLLMError } from "../../LLM/LLMRunner";
 import type { LLMSpecTool, Tool } from "../../Models/Tool";
 import type { Workflow } from "../../Models/Workflow";
@@ -144,13 +144,6 @@ export const toolExecutorAttacher = async (ctx: ExecutionContext, tools: Tool[])
         },
         executor: async (args: Record<string, unknown>, signal?: AbortSignal) => {
           const workflowInput = args.workflowInput as string;
-          // Complementary cancellation: the signal aborts in-flight node I/O,
-          // requestStop gates between nodes/layers/turns of the nested run.
-          signal?.addEventListener(
-            "abort",
-            () => requestStop(workflowID),
-            { once: true }
-          );
           const result = await workflowExecutor(ctx, workflowID, workflowInput, undefined, undefined, undefined, undefined, signal);
           return result.result ?? result;
         },

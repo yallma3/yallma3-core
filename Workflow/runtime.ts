@@ -7,22 +7,7 @@ import { FatalMainLLMError } from "../LLM/LLMRunner";
 import { buildLayeredTopoSort } from "../Execution/toposort";
 import { logVerboseWorkflowGraph } from "../Execution/ExecutionTracer";
 import type { ExecutionTracer } from "../Execution/ExecutionTracer";
-
-const stopRegistry = new Map<string, boolean>();
-
-/**
- * Requests premature cancellation and termination of an active workflow execution.
- */
-export function requestStop(workflowId: string): void {
-  stopRegistry.set(workflowId, true);
-}
-
-/**
- * Returns true if execution cancellation has been requested for the workflow.
- */
-function isStopped(workflowId: string): boolean {
-  return stopRegistry.get(workflowId) === true;
-}
+import { combineAbortSignals } from "./utils/abortSignal";
 
 const CHAT_LOOP_NODE_TYPES = new Set([
   "GeminiChat",
@@ -47,7 +32,7 @@ export const executeFlowRuntime = async (
   signal?: AbortSignal,
 ) => {
   const workflowId = String(workflow.id ?? "default");
-  stopRegistry.set(workflowId, false);
+  const effectiveSignal = combineAbortSignals(ctx?.signal, signal);
 
   logVerboseWorkflowGraph(workflow);
 
@@ -196,7 +181,7 @@ export const executeFlowRuntime = async (
      * and recording execution step outcomes in the tracer.
      */
     async function executeNode(nodeId: number): Promise<void> {
-      if (isStopped(workflowId) || signal?.aborted) return;
+      if (effectiveSignal?.aborted) return;
 
       const node = nodes.find(n => n.id === nodeId);
       if (!node) return;
@@ -266,7 +251,7 @@ export const executeFlowRuntime = async (
       if (node.process) {
         const execContext: NodeExecutionContext = {
           node, inputs, ctx, triggerData,
-          mainLLM, workflowId, tracer, signal,
+          mainLLM, workflowId, tracer, signal: effectiveSignal,
           ...(node.nodeType === "Loop" ? { workflow, allNodes: nodes } : {}),
         } as NodeExecutionContext;
         try {
@@ -308,7 +293,7 @@ export const executeFlowRuntime = async (
      * Executes a node with explicitly provided input values, such as in chat loop iterations.
      */
     async function executeNodeWithInputs(nodeId: number, extraInputs: Record<number, unknown>): Promise<void> {
-      if (isStopped(workflowId) || signal?.aborted) return;
+      if (effectiveSignal?.aborted) return;
 
       const node = nodes.find(n => n.id === nodeId);
       if (!node) return;
@@ -337,7 +322,7 @@ export const executeFlowRuntime = async (
 
       let output: unknown;
       if (node.process) {
-        const execContext: NodeExecutionContext = { node, inputs, ctx, triggerData, mainLLM, workflowId, tracer, signal } as NodeExecutionContext;
+        const execContext: NodeExecutionContext = { node, inputs, ctx, triggerData, mainLLM, workflowId, tracer, signal: effectiveSignal } as NodeExecutionContext;
         try {
           output = await node.process(execContext);
         } catch (err) {
@@ -407,7 +392,7 @@ export const executeFlowRuntime = async (
       });
 
       while (turn < MAX_TURNS) {
-        if (isStopped(workflowId)) {
+        if (effectiveSignal?.aborted) {
           console.log(`[Chat] Stopped at turn ${turn}.`);
           break;
         }
@@ -435,7 +420,7 @@ export const executeFlowRuntime = async (
         }
 
         const userText = String(userInputValue);
-        if (isStopped(workflowId) || signal?.aborted) break;
+        if (effectiveSignal?.aborted) break;
         const gcExtra: Record<number, unknown> = {};
         if (gcPromptLoopSocketId !== undefined) gcExtra[gcPromptLoopSocketId] = userText;
         await executeNodeWithInputs(chatNodeId, gcExtra);
@@ -459,10 +444,10 @@ export const executeFlowRuntime = async (
     }
 
     for (const layer of executionLayers) {
-      if (isStopped(workflowId)) { console.log(`[Stop] Workflow ${workflowId} stopped before layer.`); break; }
+      if (effectiveSignal?.aborted) { console.log(`[Stop] Workflow ${workflowId} stopped before layer.`); break; }
 
       for (const nodeId of layer) {
-        if (isStopped(workflowId)) { console.log(`[Stop] Workflow ${workflowId} stopped at node ${nodeId}.`); break; }
+        if (effectiveSignal?.aborted) { console.log(`[Stop] Workflow ${workflowId} stopped at node ${nodeId}.`); break; }
 
         const node = nodes.find(n => n.id === nodeId);
 
@@ -473,7 +458,7 @@ export const executeFlowRuntime = async (
           let iterations        = 0;
 
           while (iterations < MAX_ITERATIONS) {
-            if (isStopped(workflowId)) { console.log(`[Stop] Loop ${nodeId} stopped at iteration ${iterations}.`); break; }
+            if (effectiveSignal?.aborted) { console.log(`[Stop] Loop ${nodeId} stopped at iteration ${iterations}.`); break; }
 
             await executeNode(nodeId);
 
@@ -490,7 +475,7 @@ export const executeFlowRuntime = async (
             }
 
             for (const downId of orderedLoopBody) {
-              if (isStopped(workflowId) || signal?.aborted) break;
+              if (effectiveSignal?.aborted) break;
               skippedNodes.delete(downId);
               results.delete(downId);
               await executeNode(downId);
@@ -523,9 +508,7 @@ export const executeFlowRuntime = async (
       }
     }
 
-    stopRegistry.delete(workflowId);
-
-    if (signal?.aborted) {
+    if (effectiveSignal?.aborted) {
       throw new Error("Workflow aborted by user");
     }
 
@@ -535,11 +518,9 @@ export const executeFlowRuntime = async (
     return { layers: executionLayers, results: resultsObject, finalResult };
   } catch (error) {
     if (error instanceof FatalMainLLMError) {
-      requestStop(workflowId);
       broadcast?.({ type: "workflow_error", workflowId, error: error.message });
       return error;
     }
-    stopRegistry.delete(workflowId);
     console.error(`[workflow ${workflowId}] Runtime error:`, error);
     return error instanceof Error ? error : new Error(String(error));
   }

@@ -130,7 +130,7 @@ describe('executeFlowRuntime — FatalMainLLMError propagation', () => {
   });
 
   it('broadcasts workflow_error and returns the error when a node throws FatalMainLLMError', async () => {
-    // The same branch that returns the error also calls requestStop(workflowId),
+    // The same branch that returns the error also re-broadcasts workflow_error,
     // so the returned value + broadcast are the observable contract here.
     processSpy.mockImplementationOnce(async () => {
       throw new FatalMainLLMError(
@@ -263,5 +263,58 @@ describe('executeFlowRuntime — FatalMainLLMError propagation', () => {
 
     expect(result).toBeInstanceOf(Error);
     expect((result as Error).message).toBe('string exception');
+  });
+
+  it('halts execution and skips downstream nodes when ctx.abort() is called mid-workflow', async () => {
+    const { TriggerExecutionContext } = await import('../../../Execution/ExecutionContext');
+    const ctx = new TriggerExecutionContext(vi.fn());
+    const node2Spy = vi.fn().mockResolvedValue('should not run');
+
+    vi.mocked(hydrateWorkflowNodes).mockReturnValueOnce([
+      {
+        id: 1,
+        nodeType: 'TestNode1',
+        title: 'Aborting Node',
+        sockets: [{ id: 1, title: 'output', type: 'output', nodeId: 1, dataType: 'string' }],
+        process: vi.fn(async (nodeCtx) => {
+          expect(nodeCtx.signal).toBe(ctx.signal);
+          ctx.abort('USER_STOP');
+          return 'node1-done';
+        }),
+      },
+      {
+        id: 2,
+        nodeType: 'TestNode2',
+        title: 'Downstream Node',
+        sockets: [{ id: 2, title: 'input', type: 'input', nodeId: 2, dataType: 'string' }],
+        process: node2Spy,
+      },
+    ]);
+
+    const wf: Workflow = {
+      id: 'wf-ctx-abort',
+      name: 'Ctx Abort Workflow',
+      description: 'Test ctx.abort halting',
+      nodes: [
+        { id: 1, category: 'Test', title: 'Aborting Node', nodeType: 'TestNode1', sockets: [{ id: 1, title: 'output', type: 'output', nodeId: 1, dataType: 'string' }] },
+        { id: 2, category: 'Test', title: 'Downstream Node', nodeType: 'TestNode2', sockets: [{ id: 2, title: 'input', type: 'input', nodeId: 2, dataType: 'string' }] },
+      ],
+      connections: [
+        {
+          fromNodeId: 1,
+          fromSocket: 1,
+          fromSocketTitle: 'output',
+          toNodeId: 2,
+          toSocket: 2,
+          toSocketTitle: 'input',
+        },
+      ],
+    };
+
+    const result = await executeFlowRuntime(wf, ctx);
+
+    expect(result).toBeInstanceOf(Error);
+    expect((result as Error).message).toBe('Workflow aborted by user');
+    expect(node2Spy).not.toHaveBeenCalled();
   });
 });

@@ -5,7 +5,7 @@ import { WorkspaceRepository } from "./WorkspaceRepository";
 import { TriggerExecutionContext } from "./ExecutionContext";
 import type { ExecutionContext, WorkflowMessage } from "./ExecutionContext";
 import { createMainAgent } from "../Utils/Runtime";
-import { executeFlowRuntime, requestStop } from "../Workflow/runtime";
+import { executeFlowRuntime } from "../Workflow/runtime";
 import { Helper } from "../Utils/Helper";
 import { scheduledTriggerManager } from "../Trigger/ScheduledTriggerManager";
 import type { WorkspaceData } from "../Models/Workspace";
@@ -40,10 +40,48 @@ export type WorkflowResult = {
 };
 
 export class ExecutionOrchestrator {
+  private activeWorkspaces = new Map<string, Set<ExecutionContext>>();
+  private activeWorkflows = new Map<string, Set<ExecutionContext>>();
+
   constructor(
     private repo: WorkspaceRepository,
     private broadcast: (data: unknown) => void,
   ) {}
+
+  private async withTrackedExecution<T>(
+    registry: Map<string, Set<ExecutionContext>>,
+    id: string,
+    ctx: ExecutionContext,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    let entries = registry.get(id);
+    if (!entries) {
+      entries = new Set<ExecutionContext>();
+      registry.set(id, entries);
+    }
+    entries.add(ctx);
+    try {
+      return await fn();
+    } finally {
+      entries.delete(ctx);
+      if (entries.size === 0) {
+        registry.delete(id);
+      }
+    }
+  }
+
+  private abortRegistryEntries(
+    registry: Map<string, Set<ExecutionContext>>,
+    id: string,
+    reason?: unknown,
+  ): boolean {
+    const entries = registry.get(id);
+    if (!entries || entries.size === 0) return false;
+    for (const ctx of entries) {
+      ctx.abort(reason);
+    }
+    return true;
+  }
 
   async runWorkspace(workspaceId: string, ctx: ExecutionContext, triggerData?: unknown): Promise<void> {
     const workspaceData = this.repo.get(workspaceId);
@@ -51,8 +89,10 @@ export class ExecutionOrchestrator {
       console.error(`[Orchestrator] No workspace data found for ${workspaceId}`);
       return;
     }
-    const agent = createMainAgent(JSON.stringify(workspaceData), ctx, triggerData);
-    await agent.run();
+    await this.withTrackedExecution(this.activeWorkspaces, workspaceId, ctx, async () => {
+      const agent = createMainAgent(JSON.stringify(workspaceData), ctx, triggerData);
+      await agent.run();
+    });
   }
 
   /**
@@ -60,18 +100,38 @@ export class ExecutionOrchestrator {
    */
   async runWorkflow(workflow: Workflow, ctx: ExecutionContext, triggerData?: unknown): Promise<WorkflowResult | Error> {
     const normalizedWorkflow = normalizeWorkflowPayload(workflow);
-    const result = await executeFlowRuntime(
-      normalizedWorkflow,
-      ctx,
-      undefined,
-      triggerData,
-      this.broadcast,
-    );
-    return result as WorkflowResult | Error;
+    const workflowId = String(normalizedWorkflow.id ?? "default");
+    return this.withTrackedExecution(this.activeWorkflows, workflowId, ctx, async () => {
+      const result = await executeFlowRuntime(
+        normalizedWorkflow,
+        ctx,
+        undefined,
+        triggerData,
+        this.broadcast,
+      );
+      return result as WorkflowResult | Error;
+    });
   }
 
-  abortWorkspace(workspaceId: string): void {
-    requestStop(workspaceId);
+  abortWorkspace(workspaceId: string, reason?: unknown): boolean {
+    return this.abortRegistryEntries(this.activeWorkspaces, workspaceId, reason);
+  }
+
+  abortWorkflow(workflowId: string, reason?: unknown): boolean {
+    return this.abortRegistryEntries(this.activeWorkflows, workflowId, reason);
+  }
+
+  abortAll(reason?: unknown): void {
+    for (const entries of this.activeWorkspaces.values()) {
+      for (const ctx of entries) {
+        ctx.abort(reason);
+      }
+    }
+    for (const entries of this.activeWorkflows.values()) {
+      for (const ctx of entries) {
+        ctx.abort(reason);
+      }
+    }
   }
 
   async onScheduledTrigger(workspaceId: string): Promise<void> {
@@ -114,7 +174,7 @@ export class ExecutionOrchestrator {
       });
 
       const workspaceAgent = createMainAgent(JSON.stringify(workspaceData), ctx);
-      await workspaceAgent.run();
+      await this.withTrackedExecution(this.activeWorkspaces, workspaceId, ctx, () => workspaceAgent.run());
 
       const nextExecutionTime = scheduledTriggerManager.getNextExecutionTime(workspaceId);
 
@@ -174,7 +234,7 @@ export class ExecutionOrchestrator {
       });
 
       const workspaceAgent = createMainAgent(JSON.stringify(workspaceData), ctx, payload);
-      await workspaceAgent.run();
+      await this.withTrackedExecution(this.activeWorkspaces, workspaceId, ctx, () => workspaceAgent.run());
 
       console.log(`[Orchestrator] Webhook execution completed successfully`);
       this.broadcast({
@@ -238,7 +298,7 @@ export class ExecutionOrchestrator {
       });
 
       const workspaceAgent = createMainAgent(JSON.stringify(workspaceData), ctx, update);
-      await workspaceAgent.run();
+      await this.withTrackedExecution(this.activeWorkspaces, workspaceId, ctx, () => workspaceAgent.run());
 
       console.log(`[Orchestrator] Telegram execution completed successfully`);
       this.broadcast({
@@ -348,12 +408,15 @@ export class ExecutionOrchestrator {
         ? JSON.stringify(triggerData)
         : (msg.context || "");
 
-      const result = await executeFlowRuntime(
-        workflow as never,
-        ctx,
-        context,
-        triggerData,
-        this.broadcast,
+      const trackedWfId = String((workflow as { id?: unknown }).id ?? workflowId ?? "default");
+      const result = await this.withTrackedExecution(this.activeWorkflows, trackedWfId, ctx, () =>
+        executeFlowRuntime(
+          workflow as never,
+          ctx,
+          context,
+          triggerData,
+          this.broadcast,
+        )
       );
 
       ctx.send({
