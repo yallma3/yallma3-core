@@ -254,6 +254,20 @@ export class MainAgentV1 implements MainAgent {
         this.emitSuccess(step, layers.length, task.title, {
           result: agentResult.output,
         });
+      } else if (agentResult?.status === "blocked") {
+        // AC3: agent runtime detected missing required tool result(s); mark task blocked.
+        // No retry / no push-back for this cause; downstream tasks auto-blocked by buildTaskContext.
+        const blockedReason = agentResult.reason ?? "Agent blocked: missing required tool result";
+        taskStatuses[task.id] = { status: 'blocked', reason: blockedReason };
+        this.tracer.recordStep({
+          type: "task",
+          name: task.title,
+          status: "blocked",
+          taskId: task.id,
+          durationMs: Date.now() - taskStart,
+          details: blockedReason,
+        });
+        this.emitInfo(`Task '${task.title}' blocked: ${blockedReason}`);
       } else if (agentResult?.pushBack) {
         const pushBack = agentResult.pushBack;
         const agentId =

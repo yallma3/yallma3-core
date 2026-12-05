@@ -1,4 +1,4 @@
-import type { LLMSpecTool, ToolCall } from "./Tool";
+import type { LLMSpecTool, ToolCall, ToolCallRecord } from "./Tool";
 
 export interface ContextWindow {
   input: number; // Max tokens for the prompt
@@ -193,6 +193,13 @@ export interface LLMProvider {
    * Useful if you want to subclass LLMProvider for different APIs (OpenAI, Gemini, Claude, etc.)
    */
   callLLM?(messages: LLMMessage[], signal?: AbortSignal): Promise<LLMResponse>;
+
+  /**
+   * AC3 (plan_261204): tool outcomes recorded for the most recent `generateText` invocation
+   * (cleared at the start of each `generateText`). Optional; providers without tool support
+   * may omit it. See `ToolCallRecord`.
+   */
+  getToolResults?(): ToolCallRecord[];
 
   /**
    * Optional helper to retrieve the token usage of the most recent invocation.

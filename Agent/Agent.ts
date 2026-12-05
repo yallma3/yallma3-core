@@ -1,5 +1,6 @@
 import type { Agent } from "../Models/Agent";
 import type { AgentStep, Task, TaskPushBackSignal } from "../Models/Task";
+import type { ToolCallRecord } from "../Models/Tool";
 import { getLLMProvider } from "../LLM/LLMRunner";
 import type { LLMProvider, LLMOption } from "../Models/LLM";
 import type { ExecutionContext } from "../Execution/ExecutionContext";
@@ -13,12 +14,14 @@ import type { ExecutionTracer } from "../Execution/ExecutionTracer";
 const memoryStore: AgentMemoryStore = new FileAgentMemoryStore();
 
 export interface AgentExecutionResult {
-  status: "completed" | "failed" | "pushed_back";
+  status: "completed" | "failed" | "pushed_back" | "blocked";
   output: string;
   accepted: boolean;
   reason?: string;
   iterations: number;
   pushBack?: TaskPushBackSignal;
+  /** AC3: unresolved tool calls (issued, no matching successful result / no later successful retry). */
+  blockedToolResults?: ToolCallRecord[];
   toString(): string;
 }
 
@@ -31,6 +34,22 @@ interface FinalCheck {
   accept: boolean;
   reason?: string;
   next_action?: string;
+}
+
+/**
+ * AC3: a tool call is "unresolved" if it was not successful AND no later call to the same
+ * tool succeeded (no later successful retry). Returns the unresolved records.
+ */
+export function findUnresolvedToolCalls(records: ToolCallRecord[]): ToolCallRecord[] {
+  const unresolved: ToolCallRecord[] = [];
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.success) continue;
+    const laterSuccess = records.slice(i + 1).some((r) => r && r.toolName === rec.toolName && r.success);
+    if (!laterSuccess) unresolved.push(rec);
+  }
+  return unresolved;
 }
 
 export class AgentRuntime {
@@ -293,6 +312,40 @@ export class Yallma3GenOneAgentRuntime {
     this.correctiveSuggestions = correctiveSuggestions;
   }
 
+  /**
+   * AC3: emit `blocked` for missing required tool result(s); no fabrication, no review/follow-up,
+   * no push-back. Used both by the pre-check on returned output and the tool-loop-exhaustion edge.
+   */
+  private emitBlocked(
+    iteration: number,
+    output: string,
+    unresolved: ToolCallRecord[],
+    extra?: string
+  ): AgentExecutionResult {
+    const missing = unresolved.map((u) => u.toolName).join(", ");
+    const reason = `Missing required tool result(s): ${missing}` + (extra ? ` (${extra})` : "");
+    console.warn(`⛔ ${reason}`);
+    this.tracer?.recordStep({
+      type: "agent_iteration",
+      name: `${this.agent.name} (Iteration ${iteration + 1})`,
+      status: "blocked",
+      taskId: this.task.id,
+      output,
+      details: { reason, blockedToolResults: unresolved },
+    });
+    const blockedResult: AgentExecutionResult = {
+      status: "blocked",
+      output,
+      accepted: false,
+      reason,
+      iterations: Math.min(iteration + 1, this.maxIterations),
+      blockedToolResults: unresolved,
+      toString(): string { return this.output; },
+    };
+    try { memoryStore.recordOutcome(this.agent, false); } catch { /* best-effort */ }
+    return blockedResult;
+  }
+
   private abortSignal?: AbortSignal;
 
   /** Unified cancellation: the signal gates between turns and cancels in-flight generateText calls. */
@@ -341,8 +394,40 @@ export class Yallma3GenOneAgentRuntime {
         // Step 1: Agent generates output
         const prompt = this.buildPrompt(iteration, output, feedback);
         this.ensureNotAborted();
-        output = await this.llm.generateText(prompt, this.abortSignal);
+        let agentOutput: string;
+        try {
+          agentOutput = await this.llm.generateText(prompt, this.abortSignal);
+        } catch (genErr) {
+          // Cancellation always wins — never convert an abort into `blocked`.
+          if (this.abortSignal?.aborted || this.ctx.aborted) throw genErr;
+          // AC3 (exhaustion edge): tool-loop ended without satisfying required tool results
+          // (e.g. provider `Maximum tool call iterations ... exceeded`) -> `blocked`, not `failed`.
+          // Narrowly scoped: only re-map THIS provider error when tool calls are unresolved;
+          // all other errors (LLM/transport/FatalMainLLMError/etc.) propagate unchanged.
+          const isToolLoopExhaustion =
+            genErr instanceof Error &&
+            genErr.message.includes("Maximum tool call iterations") &&
+            (genErr as { name?: string }).name !== "FatalMainLLMError";
+          if (isToolLoopExhaustion && !this.ctx.aborted && !this.abortSignal?.aborted) {
+            const unresolved = findUnresolvedToolCalls(this.llm.getToolResults?.() ?? []);
+            if (unresolved.length > 0) {
+              return this.emitBlocked(iteration, output, unresolved, genErr.message);
+            }
+          }
+          throw genErr;
+        }
+        output = agentOutput;
         console.log(`🧠 Agent Response [${this.agent.name}]:\n`, output);
+
+        // AC3: pre-check for missing required tool results BEFORE review/follow-ups/acceptance.
+        // A tool call issued without a matching successful result (and no later successful retry
+        // to the same tool) means the task is `blocked` — do not fabricate, do not run review.
+        this.ensureNotAborted();
+        const toolResults = this.llm.getToolResults?.() ?? [];
+        const unresolved = findUnresolvedToolCalls(toolResults);
+        if (unresolved.length > 0 && !this.ctx.aborted && !this.abortSignal?.aborted) {
+          return this.emitBlocked(iteration, output, unresolved);
+        }
 
         // Step 2: Review the output
         const reviewPrompt = this.buildReviewPrompt(output);
