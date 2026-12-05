@@ -22,6 +22,7 @@ export type CommandErrorCode =
   | 'TIMEOUT'
   | 'NOT_FOUND'
   | 'INTERNAL_ERROR'
+  | 'WORKSPACE_FAILED'
 
 export function sendCommandError(
   ws: WebSocket,
@@ -641,7 +642,7 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
         }
       } catch (error) {
         console.error("Error parsing WebSocket message:", error);
-        sendCommandError(ws, 'unknown', 'INTERNAL_ERROR', 'Invalid message format')
+        sendCommandError(ws, 'unknown', 'VALIDATION_ERROR', 'Invalid message format')
       }
     });
 

@@ -862,6 +862,8 @@ describe("WebSocket Server", () => {
           ws.send("invalid json");
         } else if (message.type === "error" && connectedReceived) {
           expect(message.message).toBe("Invalid message format");
+          // plan_260609_error-signaling-websocket L80: invalid message -> code VALIDATION_ERROR
+          expect(message.code).toBe("VALIDATION_ERROR");
           ws.close();
           resolve();
         }
