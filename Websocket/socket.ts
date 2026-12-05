@@ -42,6 +42,7 @@ export function sendCommandError(
 
 // Module scope so the server lifecycle (OS signals) can abort active runs.
 let currentWorkspaceAgent: MainAgent | null = null;
+let currentWorkspaceId: string | null = null;
 let activeOrchestrator: ExecutionOrchestrator | null = null;
 const activeSocketContexts = new Set<ExecutionContext>();
 
@@ -428,6 +429,8 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
             wsCtx.requestId = data.requestId;
             const agent = createMainAgent(data.data, wsCtx);
             currentWorkspaceAgent = agent;
+            const wsData = data as { data?: { id?: unknown } };
+            currentWorkspaceId = typeof wsData.data?.id === "string" ? wsData.data.id : null;
             activeSocketContexts.add(wsCtx);
             try {
               await agent.run();
@@ -439,13 +442,37 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
               activeSocketContexts.delete(wsCtx);
               if (currentWorkspaceAgent === agent) {
                 currentWorkspaceAgent = null;
+                currentWorkspaceId = null;
               }
             }
             break;
           }
 
-          case "abort_workspace":
+          case "abort_workspace": {
             console.log("Abort Message");
+
+            // One workspace at a time. Optional workspace-id must match the active workspace.
+            const d = data as { data?: unknown; workspaceId?: unknown; type?: unknown; requestId?: unknown };
+            const raw = d.data && typeof d.data === "object" ? (d.data as Record<string, unknown>) : d;
+            const workspaceId =
+              typeof raw?.workspaceId === "string" ? raw.workspaceId : undefined;
+
+            // Message validation: reject malformed payloads without aborting.
+            if (d.data != null && typeof d.data !== "object" && typeof d.data !== "string") {
+              sendCommandError(ws, String(d.type ?? "abort_workspace"), 'VALIDATION_ERROR', 'Invalid abort_workspace payload', d.requestId as string | undefined);
+              break;
+            }
+
+            // Workspace-ID validation: unknown/idle workspace is a no-op; mismatched id is rejected.
+            if (workspaceId !== undefined && workspaceId !== currentWorkspaceId) {
+              sendCommandError(ws, String(d.type ?? "abort_workspace"), 'VALIDATION_ERROR', `Unknown or inactive workspace: ${workspaceId}`, d.requestId as string | undefined);
+              break;
+            }
+
+            // No active workspace -> graceful no-op.
+            if (currentWorkspaceAgent === null && activeSocketContexts.size === 0) {
+              break;
+            }
 
             abortActiveExecution();
 
@@ -459,6 +486,7 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
             );
 
             break;
+          }
 
           case "run_workflow": {
             consoleMessage = {
