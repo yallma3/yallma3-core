@@ -49,6 +49,7 @@ vi.mock('fs/promises', () => ({
 }));
 
 import { MainAgentV1 } from '../../../Agent/Main/Versions/MainAgentV1';
+import { validateWorkspace } from '../../../Agent/Validation/WorkspaceValidator';
 import { testLLMHealth } from '../../../LLM/LLMRunner';
 import { getTaskExecutionOrderWithContext } from '../../../Task/TaskGraph';
 import { Yallma3GenOneAgentRuntime } from '../../../Agent/Agent';
@@ -916,3 +917,61 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
     expect(capturedSignal?.aborted).toBe(true);
   });
 });
+
+describe('MainAgentV1 — workspace-schema validation error code (audit Tier-1 #5; plan_200626_workspace-validation L129)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const sentError = (send: ReturnType<typeof vi.fn>, code?: string) =>
+    send.mock.calls
+      .map((c) => c[0] as Record<string, unknown>)
+      .find((m) => m && m.type === 'error' && (code === undefined || m.code === code));
+
+  it('emits ctx.send(type:"error", code:"VALIDATION_ERROR") when validateWorkspace fails; no execution', async () => {
+    vi.mocked(validateWorkspace).mockReturnValueOnce({
+      valid: false,
+      error: { path: 'tasks[0].id', message: 'Task id is missing or empty', code: 'MISSING_FIELD' },
+    });
+    const { ctx, send } = makeContext();
+
+    const agent = new MainAgentV1(mockWorkspaceData, ctx);
+    const result = await agent.run();
+
+    expect(result).toEqual({});
+    expect(getTaskExecutionOrderWithContext).not.toHaveBeenCalled();
+
+    const err = sentError(send, 'VALIDATION_ERROR');
+    expect(err).toBeDefined();
+    expect(err).toMatchObject({
+      type: 'error',
+      commandType: 'run_workspace',
+      code: 'VALIDATION_ERROR',
+      requestId: 'req-1',
+    });
+    expect(typeof err!.message).toBe('string');
+    expect(String(err!.message)).toContain('Task id is missing or empty');
+    expect(typeof err!.timestamp).toBe('string');
+    expect(Number.isNaN(Date.parse(err!.timestamp as string))).toBe(false);
+    // no legacy shapes for this error
+    expect(err).not.toHaveProperty('data');
+  });
+
+  it('non-validation errors still use code:"EXECUTION_ERROR" (emitErrorRaw default preserved)', async () => {
+    // validation passes; Main LLM health fails -> emitErrorRaw(...) without explicit code
+    vi.mocked(validateWorkspace).mockReturnValueOnce({ valid: true });
+    vi.mocked(testLLMHealth).mockResolvedValue({ ok: false, error: 'bad api key' });
+    const { ctx, send } = makeContext();
+
+    const agent = new MainAgentV1(mockWorkspaceData, ctx);
+    const result = await agent.run();
+
+    expect(result).toEqual({});
+    const err = sentError(send, 'EXECUTION_ERROR');
+    expect(err).toBeDefined();
+    expect(err).toMatchObject({ type: 'error', commandType: 'run_workspace', code: 'EXECUTION_ERROR' });
+    // and NOT a validation error
+    expect(sentError(send, 'VALIDATION_ERROR')).toBeUndefined();
+  });
+});
+

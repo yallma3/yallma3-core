@@ -15,6 +15,7 @@ import { assignBestFit } from "./Utls/MainAgentHelper";
 import { mkdir, writeFile } from "fs/promises";
 import { join } from "path";
 import { Helper } from "../Utils/Helper";
+import { sendCommandError } from "../Websocket/socket";
 
 interface FlowResult {
   layers: unknown;
@@ -230,11 +231,7 @@ export const BasicAgentRuntime = async (
           }));
         } catch (err) {
           console.error("Workflow execution failed:", err);
-          ws.send(JSON.stringify({
-            type: "error",
-            data: `Workflow execution failed: ${err}`,
-            timestamp: new Date().toISOString()
-          }));
+          sendCommandError(ws, "run_workspace", "EXECUTION_ERROR", `Workflow execution failed: ${err}`);
         }
       }
       continue;
@@ -370,17 +367,7 @@ export const yallma3GenSeqential = async (
       const workflow = workspaceData.workflows.find((w) => w.id === workflowId);
      
       if (!workflow) {
-        consoleMessage = {
-          id: crypto.randomUUID(),
-          timestamp: Date.now(),
-          type: "error",
-          message: `[${step}/${layers.length}] Workflow not found: ${workflowId}`,
-        };
-        ws.send(JSON.stringify({
-          type: "message",
-          data: consoleMessage,
-          timestamp: new Date().toISOString(),
-        }));
+        sendCommandError(ws, "run_workspace", "NOT_FOUND", `[${step}/${layers.length}] Workflow not found: ${workflowId}`);
         continue;
       }
 
@@ -416,19 +403,7 @@ export const yallma3GenSeqential = async (
            throw new Error("Empty result");
         }
       } catch (err) {
-        consoleMessage = {
-          id: crypto.randomUUID(),
-          timestamp: Date.now(),
-          type: "error",
-          message: `[${step}/${layers.length}] Task '${task.title}' failed: ${err}`,
-        };
-        ws.send(
-          JSON.stringify({
-            type: "message",
-            data: consoleMessage,
-            timestamp: new Date().toISOString(),
-          })
-        );
+        sendCommandError(ws, "run_workspace", "EXECUTION_ERROR", `[${step}/${layers.length}] Task '${task.title}' failed: ${err}`);
       }
       continue;
     }
@@ -518,35 +493,11 @@ export const yallma3GenSeqential = async (
         );
       } catch (err) {
         console.error("[MainAgent] Agent plan creation failed:", err);
-        consoleMessage = {
-          id: crypto.randomUUID(),
-          timestamp: Date.now(),
-          type: "error",
-          message: `Agent plan creation failed: ${err instanceof Error ? err.message : String(err)}`,
-        };
-        ws.send(
-          JSON.stringify({
-            type: "message",
-            data: consoleMessage,
-            timestamp: new Date().toISOString(),
-          })
-        );
+        sendCommandError(ws, "run_workspace", "EXECUTION_ERROR", `Agent plan creation failed: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       if (!agentPlan) {
-        consoleMessage = {
-          id: crypto.randomUUID(),
-          timestamp: Date.now(),
-          type: "error",
-          message: `Agent plan creation failed.`,
-        };
-        ws.send(
-          JSON.stringify({
-            type: "message",
-            data: consoleMessage,
-            timestamp: new Date().toISOString(),
-          })
-        );
+        sendCommandError(ws, "run_workspace", "INTERNAL_ERROR", `Agent plan creation failed.`);
         return;
       }
 
@@ -582,20 +533,7 @@ export const yallma3GenSeqential = async (
         );
         step++;
       } else {
-        consoleMessage = {
-          id: crypto.randomUUID(),
-          timestamp: Date.now(),
-          type: "error",
-          message: `[${step}/${layers.length}] Task '${task.title}' failed.`,
-        };
-
-        ws.send(
-          JSON.stringify({
-            type: "message",
-            data: consoleMessage,
-            timestamp: new Date().toISOString(),
-          })
-        );
+        sendCommandError(ws, "run_workspace", "EXECUTION_ERROR", `[${step}/${layers.length}] Task '${task.title}' failed.`);
       }
     }
 
@@ -658,13 +596,7 @@ ${layers.map((l) => {
     );
   } catch (error) {
     console.error("Failed to save results:", error);
-    ws.send(
-      JSON.stringify({
-        type: "error",
-        data: `Failed to save results: ${error}`,
-        timestamp: new Date().toISOString(),
-      })
-    );
+    sendCommandError(ws, "run_workspace", "EXECUTION_ERROR", `Failed to save results: ${error}`);
   }
 
   return results;

@@ -21,6 +21,7 @@ import { Yallma3GenOneAgentRuntime, type AgentExecutionResult } from "../../Agen
 import { FatalMainLLMError, getLLMProvider, testLLMHealth } from "../../../LLM/LLMRunner";
 import type { LLMProvider } from "../../../Models/LLM";
 import type { ExecutionContext } from "../../../Execution/ExecutionContext";
+import type { CommandErrorCode } from "../../../Websocket/socket";
 import { validateWorkspace } from "../../Validation/WorkspaceValidator";
 import { ExecutionTracer, logVerboseWorkspaceGraph } from "../../../Execution/ExecutionTracer";
 import { OutputTokenManager } from "../../../Execution/OutputTokenManager";
@@ -73,7 +74,7 @@ export class MainAgentV1 implements MainAgent {
         status: "failed",
         details: validation.error.message,
       });
-      this.emitErrorRaw(validation.error.message, null, false);
+      this.emitErrorRaw(validation.error.message, null, false, "VALIDATION_ERROR");
       if (process.env.YALLMA3_OUTPUT_JSON === "1" || process.env.YALLMA3_OUTPUT_JSON === "true") {
         await this.saveResults(
           [],
@@ -1331,7 +1332,8 @@ __meta__: ${results["__meta__"]}
   private emitErrorRaw(
     message: string,
     err: unknown = null,
-    showError: boolean = true
+    showError: boolean = true,
+    code: CommandErrorCode = "EXECUTION_ERROR"
   ) {
     const fullMsg = `${message} ${
       showError ? (err ? String(err) : ": Unknown error") : ""
@@ -1341,7 +1343,7 @@ __meta__: ${results["__meta__"]}
       type: "error",
       requestId: this.ctx.requestId,
       commandType: "run_workspace" as const,
-      code: "EXECUTION_ERROR" as const,
+      code,
       message: fullMsg,
       timestamp: new Date().toISOString(),
     });
