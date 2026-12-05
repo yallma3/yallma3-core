@@ -15,6 +15,7 @@ import type { BestFitAssignment } from "../../Utls/MainAgentHelper";
 import { mkdir, writeFile } from "fs/promises";
 import { join } from "path";
 import { workflowExecutor } from "../../Utls/ToolCallingHelper";
+import { Helper } from "../../../Utils/Helper";
 import type { WorkspaceData } from "../../../Models/Workspace";
 import { WorkspaceRepository } from "../../../Execution/WorkspaceRepository";
 import { Yallma3GenOneAgentRuntime, type AgentExecutionResult } from "../../Agent";
@@ -1137,11 +1138,8 @@ __meta__: ${results["__meta__"]}
 
         let customMeta: Record<string, unknown> | string | null = null;
         if (results["__meta__"]) {
-          try {
-            customMeta = JSON.parse(results["__meta__"]);
-          } catch {
-            customMeta = results["__meta__"];
-          }
+          const parsedMeta = Helper.JsonParser.safeParse<Record<string, unknown>>(results["__meta__"]);
+          customMeta = parsedMeta.success ? parsedMeta.data : results["__meta__"];
         }
 
         const taskResults: Record<string, WorkspaceTaskResult> = {};
