@@ -8,6 +8,7 @@ import { toolExecutorAttacher } from "../Agent/Utls/ToolCallingHelper";
 import { closeMcpConnections } from "./Utls/McpUtils";
 import { Helper } from "../Utils/Helper";
 import { FileAgentMemoryStore } from "../Memory/AgentMemoryStore";
+import { hashAgent } from "../Memory/AgentHasher";
 import type { AgentMemoryStore } from "../Models/AgentMemory";
 import type { ExecutionTracer } from "../Execution/ExecutionTracer";
 
@@ -34,6 +35,16 @@ interface FinalCheck {
   accept: boolean;
   reason?: string;
   next_action?: string;
+}
+
+/**
+ * Gap #7 / plan_260620_agent_capability_memory Phase 4 Step 3: capability-tag source.
+ * Returns `[task.type.trim().toLowerCase()]` when `task.type` is a non-empty string, else `[]` (no-op).
+ */
+export function deriveCapabilityTags(task: Task): string[] {
+  const raw = task?.type;
+  const type = typeof raw === "string" ? raw.trim() : "";
+  return type ? [type.toLowerCase()] : [];
 }
 
 /**
@@ -545,6 +556,19 @@ export class Yallma3GenOneAgentRuntime {
         memoryStore.recordOutcome(this.agent, accepted);
       } catch {
         /* best-effort */
+      }
+
+      // Gap #7 / plan_260620 Phase 4 Step 3: capability-tag assignment on successful task completion.
+      // Best-effort; never changes recordOutcome, the result, or ordering. Not called on rejected/blocked/failed.
+      if (accepted) {
+        try {
+          const capabilityTags = deriveCapabilityTags(this.task);
+          if (capabilityTags.length > 0) {
+            memoryStore.addCapabilities(hashAgent(this.agent), capabilityTags);
+          }
+        } catch {
+          /* best-effort */
+        }
       }
 
       const resultObj: AgentExecutionResult = {
