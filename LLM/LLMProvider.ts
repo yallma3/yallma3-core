@@ -1367,5 +1367,3 @@ export class DeepSeekProvider implements LLMProvider {
     return { content, toolCalls, usage };
   }
 }
-
-export class DeepseekProvider extends DeepSeekProvider {}
