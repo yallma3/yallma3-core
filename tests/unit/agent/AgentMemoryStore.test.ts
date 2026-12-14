@@ -129,4 +129,20 @@ describe("FileAgentMemoryStore", () => {
     const record = store2.getAgent(id);
     expect(record?.successes).toBe(1);
   });
+
+  it("keeps records whose values contain triple-backtick fences (strict JSON read)", () => {
+    // safeParse extracts markdown code blocks, so ```hello``` inside a valid
+    // JSON string value used to make the record unreadable — the next
+    // recordOutcome then reset the counters instead of incrementing them.
+    const agent = makeAgent({ background: "Use ```hello``` code fences" });
+    store.recordOutcome(agent, true);
+    store.recordOutcome(agent, false);
+
+    const all = store.getAll();
+    expect(all).toHaveLength(1);
+    const record = store.getAgent(all[0]!.agentId);
+    expect(record?.successes).toBe(1);
+    expect(record?.failures).toBe(1);
+    expect(record?.background).toBe("Use ```hello``` code fences");
+  });
 });

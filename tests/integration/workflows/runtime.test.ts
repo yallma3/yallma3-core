@@ -277,7 +277,10 @@ describe('executeFlowRuntime — FatalMainLLMError propagation', () => {
         title: 'Aborting Node',
         sockets: [{ id: 1, title: 'output', type: 'output', nodeId: 1, dataType: 'string' }],
         process: vi.fn(async (nodeCtx) => {
-          expect(nodeCtx.signal).toBe(ctx.signal);
+          // Combined signal (ctx.signal + run-local run controller) — ctx.abort
+          // below must propagate through it.
+          expect(nodeCtx.signal).toBeDefined();
+          expect(nodeCtx.signal?.aborted).toBe(false);
           ctx.abort('USER_STOP');
           return 'node1-done';
         }),

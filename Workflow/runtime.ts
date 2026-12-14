@@ -18,6 +18,29 @@ const CHAT_LOOP_NODE_TYPES = new Set([
 ]);
 
 /**
+ * Run-local cancellation controllers keyed by workflow id. Every run registers
+ * one, so `stop_workflow` (via ExecutionOrchestrator.abortWorkflow) reaches
+ * nested runs launched outside the orchestrator registries — e.g. workflow
+ * tools started from Agent/Utls/ToolCallingHelper — without aborting the
+ * parent workspace's execution context. Entries are removed in `finally`.
+ */
+const runAbortControllers = new Map<string, Set<AbortController>>();
+
+/**
+ * Aborts every active run of `workflowId` (top-level and nested) through its
+ * run-local controller. Returns true when at least one run was cancelled,
+ * false when no run with that id is active.
+ */
+export function abortWorkflowRuns(workflowId: string, reason?: unknown): boolean {
+  const controllers = runAbortControllers.get(String(workflowId));
+  if (!controllers || controllers.size === 0) return false;
+  for (const controller of [...controllers]) {
+    controller.abort(reason ?? new Error(`Workflow ${workflowId} stopped by user`));
+  }
+  return true;
+}
+
+/**
  * Executes a full workflow graph runtime, resolving layers, executing nodes,
  * supporting chat loops, and recording granular execution tracing.
  */
@@ -32,7 +55,14 @@ export const executeFlowRuntime = async (
   signal?: AbortSignal,
 ) => {
   const workflowId = String(workflow.id ?? "default");
-  const effectiveSignal = combineAbortSignals(ctx?.signal, signal);
+  const runController = new AbortController();
+  let runControllers = runAbortControllers.get(workflowId);
+  if (!runControllers) {
+    runControllers = new Set<AbortController>();
+    runAbortControllers.set(workflowId, runControllers);
+  }
+  runControllers.add(runController);
+  const effectiveSignal = combineAbortSignals(ctx?.signal, signal, runController.signal);
 
   logVerboseWorkflowGraph(workflow);
 
@@ -523,5 +553,13 @@ export const executeFlowRuntime = async (
     }
     console.error(`[workflow ${workflowId}] Runtime error:`, error);
     return error instanceof Error ? error : new Error(String(error));
+  } finally {
+    // Unregister the run-local controller so a later stop_workflow for the same
+    // id cannot abort a finished run (and the registry stays empty when idle).
+    const controllers = runAbortControllers.get(workflowId);
+    if (controllers) {
+      controllers.delete(runController);
+      if (controllers.size === 0) runAbortControllers.delete(workflowId);
+    }
   }
 };

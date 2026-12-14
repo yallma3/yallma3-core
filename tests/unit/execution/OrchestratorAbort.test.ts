@@ -6,6 +6,7 @@ import type { Workflow } from "../../../Models/Workflow";
 
 vi.mock("../../../Workflow/runtime", () => ({
   executeFlowRuntime: vi.fn(),
+  abortWorkflowRuns: vi.fn(() => false),
 }));
 
 vi.mock("../../../Utils/Runtime", () => ({
@@ -20,7 +21,7 @@ vi.mock("../../../Trigger/ScheduledTriggerManager", () => ({
 }));
 
 import { ExecutionOrchestrator } from "../../../Execution/Orchestrator";
-import { executeFlowRuntime } from "../../../Workflow/runtime";
+import { executeFlowRuntime, abortWorkflowRuns } from "../../../Workflow/runtime";
 import { createMainAgent } from "../../../Utils/Runtime";
 import { WorkspaceRepository } from "../../../Execution/WorkspaceRepository";
 
@@ -82,6 +83,8 @@ describe("ExecutionOrchestrator active-execution abort registry", () => {
     await vi.waitFor(() => expect(executeFlowRuntime).toHaveBeenCalledTimes(1));
 
     expect(orchestrator.abortWorkflow("wf-1", "STOP_WF")).toBe(true);
+    // Registry miss (nested runs) is covered by the runtime's run-local controllers.
+    expect(abortWorkflowRuns).toHaveBeenCalledWith("wf-1", "STOP_WF");
     expect(ctx.aborted).toBe(true);
     expect(ctx.signal.reason).toBe("STOP_WF");
 

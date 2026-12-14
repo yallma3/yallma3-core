@@ -93,7 +93,32 @@ describe('interrupt-workspace — abort_workspace', () => {
     await startWorkspace('ws-1');
     await message(JSON.stringify({ type: 'abort_workspace', requestId: 'r3', workspaceId: 'other' }));
     expect(fakeAgent.abort).not.toHaveBeenCalled();
-    expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'error', code: 'VALIDATION_ERROR' }));
+    expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'error', code: 'VALIDATION_ERROR', requestId: 'r3' }));
+  });
+
+  it('reads the workspace id from a JSON-string payload so targeted abort works', async () => {
+    // Production clients send `data` as a JSON string (createMainAgent parses
+    // it); the id must come from that parsed payload, not the raw string.
+    void message(JSON.stringify({ type: 'run_workspace', requestId: 'r5', data: JSON.stringify({ id: 'ws-str' }) }));
+    await vi.waitFor(() => expect(createMainAgent).toHaveBeenCalledTimes(1));
+
+    await message(JSON.stringify({ type: 'abort_workspace', requestId: 'r6', workspaceId: 'ws-str' }));
+    expect(fakeAgent.abort).toHaveBeenCalled();
+    expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'workspace_aborted', requestId: 'r6' }));
+  });
+
+  it('rejects a wrong-typed nested workspaceId instead of aborting untargeted', async () => {
+    await startWorkspace('ws-1');
+    await message(JSON.stringify({ type: 'abort_workspace', requestId: 'r7', data: { workspaceId: 123 } }));
+    expect(fakeAgent.abort).not.toHaveBeenCalled();
+    expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'error', code: 'VALIDATION_ERROR', requestId: 'r7' }));
+  });
+
+  it('rejects a wrong-typed top-level workspaceId instead of aborting untargeted', async () => {
+    await startWorkspace('ws-1');
+    await message(JSON.stringify({ type: 'abort_workspace', requestId: 'r8', workspaceId: 456 }));
+    expect(fakeAgent.abort).not.toHaveBeenCalled();
+    expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'error', code: 'VALIDATION_ERROR', requestId: 'r8' }));
   });
 
   it('abortActiveExecution is a no-op when no workspace run is active', () => {

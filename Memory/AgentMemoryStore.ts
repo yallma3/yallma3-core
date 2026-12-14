@@ -3,7 +3,6 @@ import path from "node:path";
 import type { Agent } from "../Models/Agent";
 import type { AgentMemoryRecord, AgentMemoryStore } from "../Models/AgentMemory";
 import { hashAgent } from "./AgentHasher";
-import { Helper } from "../Utils/Helper";
 
 function getAgentId(agent: Agent): string {
   return hashAgent(agent);
@@ -86,8 +85,11 @@ export class FileAgentMemoryStore implements AgentMemoryStore {
         const filePath = path.join(this.basePath, file);
         try {
           const data = fs.readFileSync(filePath, "utf-8");
-          const parsed = Helper.JsonParser.safeParse<AgentMemoryRecord>(data);
-          if (parsed.success) records.push(parsed.data);
+          // Strict JSON.parse: records are written by saveRecord (JSON.stringify),
+          // and safeParse's markdown-block extraction rejects valid records whose
+          // string values contain ``` fences.
+          const parsed = JSON.parse(data) as AgentMemoryRecord;
+          records.push(parsed);
         } catch {
           // skip corrupt files
         }
@@ -106,8 +108,7 @@ export class FileAgentMemoryStore implements AgentMemoryStore {
     const filePath = this.recordPath(agentId);
     try {
       const data = fs.readFileSync(filePath, "utf-8");
-      const parsed = Helper.JsonParser.safeParse<AgentMemoryRecord>(data);
-      return parsed.success ? parsed.data : undefined;
+      return JSON.parse(data) as AgentMemoryRecord;
     } catch {
       return undefined;
     }

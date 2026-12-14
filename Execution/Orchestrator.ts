@@ -5,7 +5,7 @@ import { WorkspaceRepository } from "./WorkspaceRepository";
 import { TriggerExecutionContext } from "./ExecutionContext";
 import type { ExecutionContext, WorkflowMessage } from "./ExecutionContext";
 import { createMainAgent } from "../Utils/Runtime";
-import { executeFlowRuntime } from "../Workflow/runtime";
+import { executeFlowRuntime, abortWorkflowRuns } from "../Workflow/runtime";
 import { Helper } from "../Utils/Helper";
 import { scheduledTriggerManager } from "../Trigger/ScheduledTriggerManager";
 import type { WorkspaceData } from "../Models/Workspace";
@@ -118,7 +118,11 @@ export class ExecutionOrchestrator {
   }
 
   abortWorkflow(workflowId: string, reason?: unknown): boolean {
-    return this.abortRegistryEntries(this.activeWorkflows, workflowId, reason);
+    const registryAborted = this.abortRegistryEntries(this.activeWorkflows, workflowId, reason);
+    // Nested runs (e.g. workflow tools) never enter the registry — they are
+    // reachable only through the runtime's run-local controllers.
+    const runsAborted = abortWorkflowRuns(workflowId, reason);
+    return registryAborted || runsAborted;
   }
 
   abortAll(reason?: unknown): void {

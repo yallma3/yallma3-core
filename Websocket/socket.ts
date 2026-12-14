@@ -430,8 +430,22 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
             wsCtx.requestId = data.requestId;
             const agent = createMainAgent(data.data, wsCtx);
             currentWorkspaceAgent = agent;
-            const wsData = data as { data?: { id?: unknown } };
-            currentWorkspaceId = typeof wsData.data?.id === "string" ? wsData.data.id : null;
+            // Production payloads carry `data` as a JSON string (createMainAgent
+            // parses it), so read the workspace id from that same payload — the
+            // raw string has no `.id` and would store null, making every targeted
+            // abort_workspace fail the active-workspace match.
+            const rawPayload = data as { data?: unknown };
+            const rawWs =
+              typeof rawPayload.data === "string"
+                ? Helper.JsonParser.safeParse(rawPayload.data)
+                : null;
+            const wsPayload = rawWs?.success
+              ? rawWs.data
+              : rawPayload.data && typeof rawPayload.data === "object"
+                ? rawPayload.data
+                : undefined;
+            const wsId = (wsPayload as { id?: unknown } | undefined)?.id;
+            currentWorkspaceId = typeof wsId === "string" ? wsId : null;
             activeSocketContexts.add(wsCtx);
             try {
               await agent.run();
@@ -454,15 +468,34 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
 
             // One workspace at a time. Optional workspace-id must match the active workspace.
             const d = data as { data?: unknown; workspaceId?: unknown; type?: unknown; requestId?: unknown };
-            const raw = d.data && typeof d.data === "object" ? (d.data as Record<string, unknown>) : d;
-            const workspaceId =
-              typeof raw?.workspaceId === "string" ? raw.workspaceId : undefined;
 
             // Message validation: reject malformed payloads without aborting.
             if (d.data != null && typeof d.data !== "object" && typeof d.data !== "string") {
               sendCommandError(ws, String(d.type ?? "abort_workspace"), 'VALIDATION_ERROR', 'Invalid abort_workspace payload', d.requestId as string | undefined);
               break;
             }
+
+            // Resolve the payload: nested object first, JSON-string payload next,
+            // top-level fields as fallback — so ids in any shape are validated.
+            let raw: Record<string, unknown> = d as Record<string, unknown>;
+            if (typeof d.data === "string") {
+              const parsed = Helper.JsonParser.safeParse(d.data);
+              if (parsed.success && parsed.data && typeof parsed.data === "object") {
+                raw = parsed.data as Record<string, unknown>;
+              }
+            } else if (d.data && typeof d.data === "object") {
+              raw = d.data as Record<string, unknown>;
+            }
+
+            // Workspace-ID validation: absent id means untargeted cancellation; a
+            // present id must be a string (nested or top-level) — a wrong-typed id
+            // (e.g. a number) must never silently degrade into an untargeted abort.
+            const suppliedId = raw.workspaceId !== undefined ? raw.workspaceId : d.workspaceId;
+            if (suppliedId !== undefined && suppliedId !== null && typeof suppliedId !== "string") {
+              sendCommandError(ws, String(d.type ?? "abort_workspace"), 'VALIDATION_ERROR', 'Invalid workspaceId: expected a string', d.requestId as string | undefined);
+              break;
+            }
+            const workspaceId = typeof suppliedId === "string" ? suppliedId : undefined;
 
             // Workspace-ID validation: unknown/idle workspace is a no-op; mismatched id is rejected.
             if (workspaceId !== undefined && workspaceId !== currentWorkspaceId) {

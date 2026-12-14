@@ -19,6 +19,7 @@ import { createGoal2WorkflowPayload } from "../../__mocks__/goal2PayloadFixtures
 // Mock dependencies
 vi.mock("../../../Workflow/runtime", () => ({
   executeFlowRuntime: vi.fn(),
+  abortWorkflowRuns: vi.fn(() => false),
 }));
 
 vi.mock("../../../Utils/Runtime", () => ({
