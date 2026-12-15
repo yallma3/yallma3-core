@@ -19,6 +19,7 @@ import type {
   NodeMetadata,
 } from "../../types/types";
 import { NodeRegistry } from "../../NodeRegistry";
+import { createLinkedTimeoutSignal } from "../../utils/abortSignal";
 import { Ollama } from "ollama";
 
 export interface VisionNode extends BaseNode {
@@ -403,11 +404,7 @@ async function processOpenAI(
     ],
   });
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 60000);
-
-  const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const linked = createLinkedTimeoutSignal(signal, 60000);
 
   let res: Response;
   try {
@@ -422,13 +419,11 @@ async function processOpenAI(
         messages,
         max_tokens: 4096,
       }),
-      signal: controller.signal,
+      signal: linked.signal,
     });
   } finally {
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
-
-  clearTimeout(timeoutId);
 
   if (!res.ok) throw new Error(`OpenAI API error: ${res.status}`);
   
@@ -477,11 +472,7 @@ async function processClaude(
     body.system = system;
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 60000);
-
-  const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const linked = createLinkedTimeoutSignal(signal, 60000);
 
   let res: Response;
   try {
@@ -493,13 +484,11 @@ async function processClaude(
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: linked.signal,
     });
   } finally {
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
-
-  clearTimeout(timeoutId);
 
   if (!res.ok) throw new Error(`Claude API error: ${res.status}`);
   
@@ -541,11 +530,7 @@ async function processGemini(
     body.systemInstruction = { parts: [{ text: system }] };
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 60000);
-
-  const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const linked = createLinkedTimeoutSignal(signal, 60000);
 
   let res: Response;
   try {
@@ -558,14 +543,12 @@ async function processGemini(
           "x-goog-api-key": apiKey,
         },
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: linked.signal,
       }
     );
   } finally {
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
-
-  clearTimeout(timeoutId);
 
   if (!res.ok) throw new Error(`Gemini API error: ${res.status}`);
   

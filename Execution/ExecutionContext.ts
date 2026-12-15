@@ -13,6 +13,10 @@ export interface WorkflowMessage {
 
 export interface ExecutionContext {
   requestId?: string;
+  readonly signal: AbortSignal;
+  readonly aborted: boolean;
+  abort(reason?: unknown): void;
+  onAbort(handler: () => void): () => void;
   send(message: WorkflowMessage): Promise<void>;
   onMessage(handler: (msg: WorkflowMessage) => void): void;
   onClose(handler: () => void): () => void;
@@ -20,13 +24,49 @@ export interface ExecutionContext {
   triggerData?: unknown;
 }
 
-export class WebSocketContext implements ExecutionContext {
+abstract class BaseExecutionContext implements ExecutionContext {
+  requestId?: string;
   triggerData?: unknown;
+  private readonly abortController = new AbortController();
 
+  get signal(): AbortSignal {
+    return this.abortController.signal;
+  }
+
+  get aborted(): boolean {
+    return this.abortController.signal.aborted;
+  }
+
+  abort(reason?: unknown): void {
+    if (!this.abortController.signal.aborted) {
+      this.abortController.abort(reason);
+    }
+  }
+
+  onAbort(handler: () => void): () => void {
+    if (this.abortController.signal.aborted) {
+      handler();
+      return () => {};
+    }
+    this.abortController.signal.addEventListener("abort", handler, { once: true });
+    return () => {
+      this.abortController.signal.removeEventListener("abort", handler);
+    };
+  }
+
+  abstract send(message: WorkflowMessage): Promise<void>;
+  abstract onMessage(handler: (msg: WorkflowMessage) => void): void;
+  abstract onClose(handler: () => void): () => void;
+  abstract broadcast(data: unknown): void;
+}
+
+export class WebSocketContext extends BaseExecutionContext {
   constructor(
     private ws: WebSocket,
     private broadcastFn: (data: unknown) => void
-  ) {}
+  ) {
+    super();
+  }
 
   async send(message: WorkflowMessage): Promise<void> {
     this.ws.send(JSON.stringify(message));
@@ -55,11 +95,12 @@ export class WebSocketContext implements ExecutionContext {
   }
 }
 
-export class TriggerExecutionContext implements ExecutionContext {
+export class TriggerExecutionContext extends BaseExecutionContext {
   private handlers: Array<(msg: WorkflowMessage) => void> = [];
-  triggerData?: unknown;
 
-  constructor(private broadcastFn: (data: unknown) => void) {}
+  constructor(private broadcastFn: (data: unknown) => void) {
+    super();
+  }
 
   async send(message: WorkflowMessage): Promise<void> {
     for (const handler of this.handlers) {

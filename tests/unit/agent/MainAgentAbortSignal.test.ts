@@ -55,8 +55,18 @@ import { setupWebSocketServer, abortActiveExecution } from "../../../Websocket/s
 
 function makeContext() {
   const send = vi.fn(async () => {});
+  const abortController = new AbortController();
   const ctx: ExecutionContext = {
     requestId: "req-phase4",
+    get signal() { return abortController.signal; },
+    get aborted() { return abortController.signal.aborted; },
+    abort: (reason?: unknown) => {
+      if (!abortController.signal.aborted) abortController.abort(reason);
+    },
+    onAbort: (handler: () => void) => {
+      abortController.signal.addEventListener("abort", handler, { once: true });
+      return () => abortController.signal.removeEventListener("abort", handler);
+    },
     send,
     onMessage: vi.fn(),
     onClose: vi.fn(() => () => {}),
@@ -207,6 +217,20 @@ describe("Yallma3GenOneAgentRuntime — setAbortSignal", () => {
 
     expect(result.status).toBe("completed");
     expect(provider.generateText.mock.calls[0]![1]).toBeUndefined();
+  });
+
+  it("aborts between agent output and review LLM calls via abortSignal", async () => {
+    const { provider, runtime } = runtimeSetup();
+    const controller = new AbortController();
+
+    provider.generateText.mockImplementationOnce(async () => {
+      controller.abort(new Error("USER_ABORTED"));
+      return "draft output";
+    });
+
+    runtime.setAbortSignal(controller.signal);
+    await expect(runtime.run()).rejects.toThrow("Agent execution aborted");
+    expect(provider.generateText).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -19,8 +19,18 @@ function makeContext(overrides?: Partial<NodeExecutionContext>): {
   node: ReturnType<typeof createLLMChatNode>;
 } {
   const node = createLLMChatNode(1, { x: 0, y: 0 });
+  const abortController = new AbortController();
   const ctx: ExecutionContext = {
     requestId: 'req-1',
+    get signal() { return abortController.signal; },
+    get aborted() { return abortController.signal.aborted; },
+    abort: (reason?: unknown) => {
+      if (!abortController.signal.aborted) abortController.abort(reason);
+    },
+    onAbort: (handler: () => void) => {
+      abortController.signal.addEventListener("abort", handler, { once: true });
+      return () => abortController.signal.removeEventListener("abort", handler);
+    },
     send: vi.fn(async () => {}),
     onMessage: vi.fn(),
     onClose: vi.fn(() => () => {}),

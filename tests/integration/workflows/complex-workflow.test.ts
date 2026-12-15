@@ -4,12 +4,12 @@ import { initFlowSystem } from "../../../Workflow/initFlowSystem";
 import type { Workflow } from "../../../Models/Workflow";
 import type { WorkflowMessage } from "../../../Execution/ExecutionContext";
 
-const mockCtx = {
-  send: vi.fn() as (msg: WorkflowMessage) => Promise<void>,
-  onMessage: vi.fn(),
-  onClose: vi.fn(() => () => {}),
-  broadcast: vi.fn(),
-};
+import { TriggerExecutionContext } from "../../../Execution/ExecutionContext";
+
+const mockCtx = new TriggerExecutionContext(vi.fn());
+mockCtx.send = vi.fn() as (msg: WorkflowMessage) => Promise<void>;
+mockCtx.onMessage = vi.fn();
+mockCtx.onClose = vi.fn(() => () => {});
 
 describe("Complex Workflow Scenarios", () => {
   beforeAll(async () => {

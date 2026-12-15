@@ -21,6 +21,7 @@ import type {
   NodeMetadata,
 } from "../types/types";
 import { NodeRegistry } from "../NodeRegistry";
+import { createLinkedTimeoutSignal } from "../utils/abortSignal";
 import * as cheerio from "cheerio";
 import type { CheerioAPI, Element } from "cheerio";
 import { Helper } from "../../Utils/Helper";
@@ -398,22 +399,14 @@ function extractJsonLd($: CheerioAPI): unknown[] {
 
 async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
   const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MB limit
-  const controller = new AbortController();
-  let timedOut = false;
-  const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, 30000);
-  const onParentAbort = () => controller.abort(signal?.reason);
-  if (signal?.aborted) {
-    controller.abort(signal.reason);
-  } else {
-    signal?.addEventListener("abort", onParentAbort, { once: true });
-  }
+  const linked = createLinkedTimeoutSignal(signal, 30000);
 
   try {
     const { hostname } = new URL(url);
     await resolveAndValidateIP(hostname);
 
     const response = await fetch(url, {
-      signal: controller.signal,
+      signal: linked.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -456,15 +449,14 @@ async function fetchHtml(url: string, signal?: AbortSignal): Promise<string> {
       throw new Error('Request cancelled by user');
     }
     if (error instanceof Error) {
-      if (timedOut || error.name === 'AbortError') {
+      if (linked.timedOut() || error.name === 'AbortError') {
         throw new Error('Request timeout after 30 seconds');
       }
       throw error;
     }
     throw new Error('Unknown error occurred while fetching URL');
   } finally {
-    clearTimeout(timeoutId);
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
 }
 

@@ -6,18 +6,10 @@ import type { NodeExecutionContext } from "../../../Workflow/types/types";
 
 // ── Module mocks ──────────────────────────────────────────────────────────────
 
-const { requestStopMock, processSpy, repoState } = vi.hoisted(() => ({
-  requestStopMock: vi.fn(),
+const { processSpy, repoState } = vi.hoisted(() => ({
   processSpy: vi.fn(async (_ctx: unknown) => "ok"),
   repoState: { workflows: [] as unknown[] },
 }));
-
-// Keep the real runtime (so signal → NodeExecutionContext injection is tested
-// end-to-end) but spy on requestStop so the stop registry stays untouched.
-vi.mock("../../../Workflow/runtime", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../Workflow/runtime")>();
-  return { ...actual, requestStop: requestStopMock };
-});
 
 // Provide a single synthetic node so we can observe the injected context
 // without booting the full node registry (same pattern as the integration
@@ -83,7 +75,11 @@ vi.mock("../../../Utils/McpStdioClient", () => ({
 }));
 
 import { toolExecutorAttacher } from "../../../Agent/Utls/ToolCallingHelper";
-import { executeFlowRuntime, requestStop } from "../../../Workflow/runtime";
+import { executeFlowRuntime, abortWorkflowRuns } from "../../../Workflow/runtime";
+import { executeToolWithCancellation, toToolCallRecord } from "../../../LLM/ToolExecutionHelper";
+import { ExecutionOrchestrator } from "../../../Execution/Orchestrator";
+import { TriggerExecutionContext } from "../../../Execution/ExecutionContext";
+import type { ToolCall } from "../../../Models/Tool";
 import {
   connectToMultipleMcpServers,
   executeMcpTool,
@@ -96,13 +92,8 @@ import { createHttpCallNode } from "../../../Workflow/Nodes/HttpCallNode";
 const fetchMock = vi.fn();
 vi.stubGlobal("fetch", fetchMock);
 
-const mockCtx: ExecutionContext = {
-  requestId: "req-phase3",
-  send: vi.fn(),
-  onMessage: vi.fn(),
-  onClose: vi.fn(() => () => {}),
-  broadcast: vi.fn(),
-};
+let mockCtx: ExecutionContext = new TriggerExecutionContext(vi.fn());
+mockCtx.requestId = "req-phase3";
 
 function makeWorkflow(id: string): Workflow {
   return {
@@ -144,6 +135,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   fetchMock.mockReset();
   repoState.workflows = [makeWorkflow("wf-123")];
+  mockCtx = new TriggerExecutionContext(vi.fn());
+  mockCtx.requestId = "req-phase3";
 });
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -178,8 +171,8 @@ describe("MCP tool executor — AbortSignal forwarding", () => {
   });
 });
 
-describe("workflow tool executor — requestStop + signal threading", () => {
-  it("triggers requestStop(workflowId) on abort and threads the signal into executeFlowRuntime", async () => {
+describe("workflow tool executor — combined AbortSignal propagation", () => {
+  it("combines ctx.signal and tool signal so aborting tool signal cancels executeFlowRuntime", async () => {
     const tools = [
       {
         type: "workflow",
@@ -193,16 +186,39 @@ describe("workflow tool executor — requestStop + signal threading", () => {
     const controller = new AbortController();
     const pending = attached[0]!.executor!({ workflowInput: "hello" }, controller.signal);
     controller.abort(new Error("stop"));
-    await pending;
 
-    expect(requestStopMock).toHaveBeenCalledWith("wf-123");
-    // The signal reached the real executeFlowRuntime → node context.
+    // Failed/aborted outcomes reject instead of resolving with the wrapper.
+    await expect(pending).rejects.toThrow("Workflow aborted by user");
+
     expect(processSpy).toHaveBeenCalledTimes(1);
     const nodeCtx = processSpy.mock.calls[0]![0] as NodeExecutionContext;
-    expect(nodeCtx.signal).toBe(controller.signal);
+    expect(nodeCtx.signal?.aborted).toBe(true);
   });
 
-  it("runs normally when no signal is provided (backward compatible)", async () => {
+  it("also cancels nested workflow when parent ctx.abort() is invoked", async () => {
+    const tools = [
+      {
+        type: "workflow",
+        name: "wf_tool",
+        description: "",
+        parameters: { workflowId: "wf-123" },
+      },
+    ] as unknown as Tool[];
+    const attached = await toolExecutorAttacher(mockCtx, tools);
+
+    const toolController = new AbortController();
+    const pending = attached[0]!.executor!({ workflowInput: "hello" }, toolController.signal);
+    mockCtx.abort(new Error("workspace-abort"));
+
+    // Failed/aborted outcomes reject instead of resolving with the wrapper.
+    await expect(pending).rejects.toThrow("Workflow aborted by user");
+
+    expect(processSpy).toHaveBeenCalledTimes(1);
+    const nodeCtx = processSpy.mock.calls[0]![0] as NodeExecutionContext;
+    expect(nodeCtx.signal?.aborted).toBe(true);
+  });
+
+  it("falls back to ctx.signal when no tool signal is provided", async () => {
     const tools = [
       {
         type: "workflow",
@@ -215,22 +231,18 @@ describe("workflow tool executor — requestStop + signal threading", () => {
 
     await attached[0]!.executor!({ workflowInput: "hello" });
 
-    expect(requestStopMock).not.toHaveBeenCalled();
     expect(processSpy).toHaveBeenCalledTimes(1);
     const nodeCtx = processSpy.mock.calls[0]![0] as NodeExecutionContext;
-    expect(nodeCtx.signal).toBeUndefined();
-  });
-
-  it("real requestStop marks the stop registry without throwing", () => {
-    // The mocked module replaces requestStop everywhere else; call the real
-    // implementation captured via importOriginal semantics is not needed —
-    // this asserts the export exists and is callable for production callers.
-    expect(typeof requestStop).toBe("function");
+    // Combined signal (ctx.signal + run-local controller) mirrors ctx.signal.
+    expect(nodeCtx.signal).toBeDefined();
+    expect(nodeCtx.signal?.aborted).toBe(false);
+    mockCtx.abort(new Error("ctx-stop"));
+    expect(nodeCtx.signal?.aborted).toBe(true);
   });
 });
 
 describe("executeFlowRuntime — NodeExecutionContext.signal", () => {
-  it("injects the signal into the node context when provided", async () => {
+  it("links ctx.signal and explicit signal into the node context", async () => {
     const controller = new AbortController();
 
     await executeFlowRuntime(
@@ -246,15 +258,36 @@ describe("executeFlowRuntime — NodeExecutionContext.signal", () => {
 
     expect(processSpy).toHaveBeenCalledTimes(1);
     const nodeCtx = processSpy.mock.calls[0]![0] as NodeExecutionContext;
-    expect(nodeCtx.signal).toBe(controller.signal);
+    expect(nodeCtx.signal).toBeDefined();
+    expect(nodeCtx.signal?.aborted).toBe(false);
+
+    controller.abort(new Error("explicit-abort"));
+    expect(nodeCtx.signal?.aborted).toBe(true);
   });
 
-  it("leaves signal undefined for callers that omit it", async () => {
-    await executeFlowRuntime(makeWorkflow("wf-no-signal"), mockCtx);
+  it("uses ctx.signal when explicit signal is omitted, and the run controller when neither exists", async () => {
+    await executeFlowRuntime(makeWorkflow("wf-ctx-signal"), mockCtx);
 
     expect(processSpy).toHaveBeenCalledTimes(1);
     const nodeCtx = processSpy.mock.calls[0]![0] as NodeExecutionContext;
-    expect(nodeCtx.signal).toBeUndefined();
+    expect(nodeCtx.signal).toBeDefined();
+    expect(nodeCtx.signal?.aborted).toBe(false);
+    mockCtx.abort(new Error("ctx-stop"));
+    expect(nodeCtx.signal?.aborted).toBe(true);
+
+    processSpy.mockClear();
+    const legacyBareCtx = {
+      send: vi.fn(),
+      onMessage: vi.fn(),
+      onClose: vi.fn(() => () => {}),
+      broadcast: vi.fn(),
+    } as unknown as ExecutionContext;
+    await executeFlowRuntime(makeWorkflow("wf-no-signal"), legacyBareCtx);
+
+    const legacyNodeCtx = processSpy.mock.calls[0]![0] as NodeExecutionContext;
+    // No ctx/tool signal: nodes still receive the run-local controller signal.
+    expect(legacyNodeCtx.signal).toBeDefined();
+    expect(legacyNodeCtx.signal?.aborted).toBe(false);
   });
 });
 
@@ -382,5 +415,66 @@ describe("HttpCallNode — parent signal linkage", () => {
 
     expect(fetchSignal?.aborted).toBe(true);
     expect((result as Record<number, unknown>)[303]).toBe(false);
+  });
+});
+
+describe("workflow tool executor — failed outcome rejection", () => {
+  it("rejects failed workflow outcomes instead of resolving with the failure wrapper", async () => {
+    const tools = [
+      {
+        type: "workflow",
+        name: "wf_tool",
+        description: "",
+        parameters: { workflowId: "missing-id" },
+      },
+    ] as unknown as Tool[];
+    const attached = await toolExecutorAttacher(mockCtx, tools);
+
+    await expect(
+      attached[0]!.executor!({ workflowInput: "hi" })
+    ).rejects.toThrow("Workflow not found: missing-id");
+
+    // Through the tool pipeline the failed workflow must be recorded as a
+    // failure — never as success:true carrying a serializable failure wrapper
+    // (which would let the AC3 pre-check pass review despite the failure).
+    const call: ToolCall = { id: "c1", name: "wf_tool", input: { workflowInput: "hi" } };
+    const outcome = await executeToolWithCancellation(attached[0], call, 5000);
+    expect(outcome.success).toBe(false);
+
+    const record = toToolCallRecord(call, attached[0], outcome);
+    expect(record.success).toBe(false);
+    expect(record.source).toBe("executor");
+    expect(record.error).toContain("Workflow not found: missing-id");
+  });
+});
+
+describe("workflow-ID cancellation reaches nested runs", () => {
+  it("orchestrator.abortWorkflow stops an in-flight run without aborting its parent ctx, then cleans up", async () => {
+    processSpy.mockImplementationOnce(
+      (nodeCtx: unknown) =>
+        new Promise<string>((resolve) => {
+          (nodeCtx as NodeExecutionContext).signal?.addEventListener("abort", () => resolve("aborted"), { once: true });
+        })
+    );
+
+    const parentCtx = new TriggerExecutionContext(vi.fn());
+    const orchestrator = new ExecutionOrchestrator({} as never, vi.fn());
+
+    // Started directly (as workflow tools do) — never registered in
+    // activeWorkflows, so only the run-local controller can stop it.
+    const run = executeFlowRuntime(makeWorkflow("wf-nested-stop"), parentCtx);
+    await vi.waitFor(() => expect(processSpy).toHaveBeenCalled());
+
+    expect(orchestrator.abortWorkflow("wf-nested-stop", new Error("STOP_WF"))).toBe(true);
+    // Stopping the nested run must not abort the parent workspace context.
+    expect(parentCtx.aborted).toBe(false);
+
+    const result = await run;
+    expect(result).toBeInstanceOf(Error);
+    expect((result as Error).message).toBe("Workflow aborted by user");
+
+    // Registration removed in finally — a later stop is a no-op.
+    expect(orchestrator.abortWorkflow("wf-nested-stop")).toBe(false);
+    expect(abortWorkflowRuns("wf-nested-stop")).toBe(false);
   });
 });

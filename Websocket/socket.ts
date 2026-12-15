@@ -12,6 +12,7 @@ import { telegramTriggerManager } from "../Trigger/TelegramTriggerManager";
 import { Helper } from "../Utils/Helper";
 import { WorkspaceRepository } from "../Execution/WorkspaceRepository";
 import { WebSocketContext } from "../Execution/ExecutionContext";
+import type { ExecutionContext } from "../Execution/ExecutionContext";
 import { ExecutionOrchestrator } from "../Execution/Orchestrator";
 import { normalizeWorkflowPayload, normalizeWorkspacePayload } from "../Workflow/utils/normalizeWorkflow";
 
@@ -21,6 +22,7 @@ export type CommandErrorCode =
   | 'TIMEOUT'
   | 'NOT_FOUND'
   | 'INTERNAL_ERROR'
+  | 'WORKSPACE_FAILED'
 
 export function sendCommandError(
   ws: WebSocket,
@@ -39,19 +41,27 @@ export function sendCommandError(
   }))
 }
 
-// Module scope so the server lifecycle (OS signals) can abort the active run.
+// Module scope so the server lifecycle (OS signals) can abort active runs.
 let currentWorkspaceAgent: MainAgent | null = null;
+let currentWorkspaceId: string | null = null;
+let activeOrchestrator: ExecutionOrchestrator | null = null;
+const activeSocketContexts = new Set<ExecutionContext>();
 
 /**
- * Aborts the currently active workspace run (if any).
+ * Aborts currently active workspace, workflow, or trigger runs (if any).
  * Used by the WebSocket "abort_workspace" command and by OS-signal shutdown
- * (SIGINT/SIGTERM) in index.ts. Cancellation is signal/flag based only —
+ * (SIGINT/SIGTERM) in index.ts. Cancellation is AbortSignal-based —
  * MCP connections are owned by process-level cleanup, not by this path.
  */
 export function abortActiveExecution(reason?: string): void {
+  const abortError = reason ? new Error(reason) : undefined;
   if (currentWorkspaceAgent) {
     void currentWorkspaceAgent.abort(reason);
   }
+  for (const ctx of activeSocketContexts) {
+    ctx.abort(abortError);
+  }
+  activeOrchestrator?.abortAll(abortError);
 }
 
 export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string) {
@@ -68,6 +78,7 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
 
   const repo = WorkspaceRepository.getInstance();
   const orchestrator = new ExecutionOrchestrator(repo, broadcast);
+  activeOrchestrator = orchestrator;
 
   scheduledTriggerManager.setExecutionCallback((workspaceId) => {
     orchestrator.onScheduledTrigger(workspaceId);
@@ -160,7 +171,7 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
             try {
               const payload = typeof data.data === "string" ? Helper.JsonParser.parse(data.data) : data.data;
               const workflowId = String(payload?.workflowId ?? "default");
-              orchestrator.abortWorkspace(workflowId);
+              orchestrator.abortWorkflow(workflowId, `Workflow ${workflowId} stopped by user`);
               console.log(`[SERVER STDOUT] [Stop] Received stop request for workflow: ${workflowId}`);
               ws.send(JSON.stringify({ type: "workflow_stopped", workflowId, requestId: data.requestId, timestamp: new Date().toISOString() }));
             } catch (e) {
@@ -419,6 +430,23 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
             wsCtx.requestId = data.requestId;
             const agent = createMainAgent(data.data, wsCtx);
             currentWorkspaceAgent = agent;
+            // Production payloads carry `data` as a JSON string (createMainAgent
+            // parses it), so read the workspace id from that same payload — the
+            // raw string has no `.id` and would store null, making every targeted
+            // abort_workspace fail the active-workspace match.
+            const rawPayload = data as { data?: unknown };
+            const rawWs =
+              typeof rawPayload.data === "string"
+                ? Helper.JsonParser.safeParse(rawPayload.data)
+                : null;
+            const wsPayload = rawWs?.success
+              ? rawWs.data
+              : rawPayload.data && typeof rawPayload.data === "object"
+                ? rawPayload.data
+                : undefined;
+            const wsId = (wsPayload as { id?: unknown } | undefined)?.id;
+            currentWorkspaceId = typeof wsId === "string" ? wsId : null;
+            activeSocketContexts.add(wsCtx);
             try {
               await agent.run();
             } catch (error) {
@@ -426,15 +454,59 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
               console.error("Workspace execution error:", errorMessage);
               sendCommandError(ws, data.type, 'EXECUTION_ERROR', `Workspace execution failed: ${errorMessage}`, data.requestId);
             } finally {
+              activeSocketContexts.delete(wsCtx);
               if (currentWorkspaceAgent === agent) {
                 currentWorkspaceAgent = null;
+                currentWorkspaceId = null;
               }
             }
             break;
           }
 
-          case "abort_workspace":
+          case "abort_workspace": {
             console.log("Abort Message");
+
+            // One workspace at a time. Optional workspace-id must match the active workspace.
+            const d = data as { data?: unknown; workspaceId?: unknown; type?: unknown; requestId?: unknown };
+
+            // Message validation: reject malformed payloads without aborting.
+            if (d.data != null && typeof d.data !== "object" && typeof d.data !== "string") {
+              sendCommandError(ws, String(d.type ?? "abort_workspace"), 'VALIDATION_ERROR', 'Invalid abort_workspace payload', d.requestId as string | undefined);
+              break;
+            }
+
+            // Resolve the payload: nested object first, JSON-string payload next,
+            // top-level fields as fallback — so ids in any shape are validated.
+            let raw: Record<string, unknown> = d as Record<string, unknown>;
+            if (typeof d.data === "string") {
+              const parsed = Helper.JsonParser.safeParse(d.data);
+              if (parsed.success && parsed.data && typeof parsed.data === "object") {
+                raw = parsed.data as Record<string, unknown>;
+              }
+            } else if (d.data && typeof d.data === "object") {
+              raw = d.data as Record<string, unknown>;
+            }
+
+            // Workspace-ID validation: absent id means untargeted cancellation; a
+            // present id must be a string (nested or top-level) — a wrong-typed id
+            // (e.g. a number) must never silently degrade into an untargeted abort.
+            const suppliedId = raw.workspaceId !== undefined ? raw.workspaceId : d.workspaceId;
+            if (suppliedId !== undefined && suppliedId !== null && typeof suppliedId !== "string") {
+              sendCommandError(ws, String(d.type ?? "abort_workspace"), 'VALIDATION_ERROR', 'Invalid workspaceId: expected a string', d.requestId as string | undefined);
+              break;
+            }
+            const workspaceId = typeof suppliedId === "string" ? suppliedId : undefined;
+
+            // Workspace-ID validation: unknown/idle workspace is a no-op; mismatched id is rejected.
+            if (workspaceId !== undefined && workspaceId !== currentWorkspaceId) {
+              sendCommandError(ws, String(d.type ?? "abort_workspace"), 'VALIDATION_ERROR', `Unknown or inactive workspace: ${workspaceId}`, d.requestId as string | undefined);
+              break;
+            }
+
+            // No active workspace -> graceful no-op.
+            if (currentWorkspaceAgent === null && activeSocketContexts.size === 0) {
+              break;
+            }
 
             abortActiveExecution();
 
@@ -448,6 +520,7 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
             );
 
             break;
+          }
 
           case "run_workflow": {
             consoleMessage = {
@@ -470,21 +543,28 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
               const workflow = normalizeWorkflowPayload(rawWorkflow);
               const ctx = new WebSocketContext(ws, broadcast);
               ctx.requestId = data.requestId;
-              const result = await orchestrator.runWorkflow(workflow, ctx);
+              activeSocketContexts.add(ctx);
+              try {
+                const result = await orchestrator.runWorkflow(workflow, ctx);
 
-              if (result instanceof Error) {
-                sendCommandError(ws, data.type, 'EXECUTION_ERROR', `Workflow execution failed: ${result.message}`, data.requestId)
-              } else {
-                ws.send(
-                  JSON.stringify({
-                    id: workflow.id,
-                    type: "workflow_result",
-                    data: result,
-                    // run requestId echoed for client correlation; `id` remains workflow.id
-                    requestId: data.requestId,
-                    timestamp: new Date().toISOString(),
-                  })
-                );
+                if (result instanceof Error) {
+                  if (!ctx.aborted) {
+                    sendCommandError(ws, data.type, 'EXECUTION_ERROR', `Workflow execution failed: ${result.message}`, data.requestId);
+                  }
+                } else {
+                  ws.send(
+                    JSON.stringify({
+                      id: workflow.id,
+                      type: "workflow_result",
+                      data: result,
+                      // run requestId echoed for client correlation; `id` remains workflow.id
+                      requestId: data.requestId,
+                      timestamp: new Date().toISOString(),
+                    })
+                  );
+                }
+              } finally {
+                activeSocketContexts.delete(ctx);
               }
             } catch (err) {
               const errorMessage = err instanceof Error ? err.message : String(err);
@@ -595,7 +675,7 @@ export function setupWebSocketServer(wss: WebSocketServer, _instanceId?: string)
         }
       } catch (error) {
         console.error("Error parsing WebSocket message:", error);
-        sendCommandError(ws, 'unknown', 'INTERNAL_ERROR', 'Invalid message format')
+        sendCommandError(ws, 'unknown', 'VALIDATION_ERROR', 'Invalid message format')
       }
     });
 

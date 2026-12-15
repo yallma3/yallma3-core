@@ -15,13 +15,14 @@ import type { BestFitAssignment } from "../../Utls/MainAgentHelper";
 import { mkdir, writeFile } from "fs/promises";
 import { join } from "path";
 import { workflowExecutor } from "../../Utls/ToolCallingHelper";
-import { requestStop } from "../../../Workflow/runtime";
+import { Helper } from "../../../Utils/Helper";
 import type { WorkspaceData } from "../../../Models/Workspace";
 import { WorkspaceRepository } from "../../../Execution/WorkspaceRepository";
 import { Yallma3GenOneAgentRuntime, type AgentExecutionResult } from "../../Agent";
 import { FatalMainLLMError, getLLMProvider, testLLMHealth } from "../../../LLM/LLMRunner";
 import type { LLMProvider } from "../../../Models/LLM";
 import type { ExecutionContext } from "../../../Execution/ExecutionContext";
+import type { CommandErrorCode } from "../../../Websocket/socket";
 import { validateWorkspace } from "../../Validation/WorkspaceValidator";
 import { ExecutionTracer, logVerboseWorkspaceGraph } from "../../../Execution/ExecutionTracer";
 import { OutputTokenManager } from "../../../Execution/OutputTokenManager";
@@ -29,11 +30,6 @@ import type { WorkspaceOutputV2, WorkspaceTaskBlueprint, WorkspaceTaskResult } f
 
 export class MainAgentV1 implements MainAgent {
   version = "2.0.0";
-  private aborted = false;
-  // R2 hybrid abort: boolean flag for between-turn checks (setAbortChecker),
-  // AbortSignal for cancelling in-flight LLM calls and tool execution.
-  private abortController = new AbortController();
-  private currentWorkflowId: string | null = null;
   private workspaceId: string;
   private tracer = new ExecutionTracer();
   private taskRetries: Record<string, number> = {};
@@ -73,7 +69,13 @@ export class MainAgentV1 implements MainAgent {
     const validation = validateWorkspace(this.workspaceData);
     if (!validation.valid) {
       console.error(`[Workspace Validation Failed] ${validation.error.message}`);
-      this.emitErrorRaw(validation.error.message, null, false);
+      this.tracer.recordStep({
+        type: "system",
+        name: "Workspace validation",
+        status: "failed",
+        details: validation.error.message,
+      });
+      this.emitErrorRaw(validation.error.message, null, false, "VALIDATION_ERROR");
       if (process.env.YALLMA3_OUTPUT_JSON === "1" || process.env.YALLMA3_OUTPUT_JSON === "true") {
         await this.saveResults(
           [],
@@ -90,7 +92,7 @@ export class MainAgentV1 implements MainAgent {
     }
 
     await this.initialize();
-    if (this.aborted) {
+    if (this.ctx.aborted) {
       console.warn(`[Workspace Aborted] Initialization failed or LLM unreachable.`);
       if (process.env.YALLMA3_OUTPUT_JSON === "1" || process.env.YALLMA3_OUTPUT_JSON === "true") {
         await this.saveResults(
@@ -119,7 +121,7 @@ export class MainAgentV1 implements MainAgent {
     try {
     for (let layerIdx = 0; layerIdx < layers.length; layerIdx++) {
       const layer = layers[layerIdx];
-      if (this.aborted) break;
+      if (this.ctx.aborted) break;
 
       const task = this.getTask(layer.taskId);
       if (!task) continue;
@@ -202,7 +204,7 @@ export class MainAgentV1 implements MainAgent {
         continue;
       }
 
-      if (this.aborted) break;
+      if (this.ctx.aborted) break;
 
       let agentPlan = this.taskPlans[task.id];
       if (!agentPlan) {
@@ -212,7 +214,7 @@ export class MainAgentV1 implements MainAgent {
           taskContext
         );
 
-        if (this.aborted) break;
+        if (this.ctx.aborted) break;
 
         agentPlan = await this.createAgentPlan(
           MainLLM,
@@ -221,7 +223,7 @@ export class MainAgentV1 implements MainAgent {
           taskContext
         );
 
-        if (this.aborted) break;
+        if (this.ctx.aborted) break;
         this.taskPlans[task.id] = agentPlan;
       }
 
@@ -254,6 +256,20 @@ export class MainAgentV1 implements MainAgent {
         this.emitSuccess(step, layers.length, task.title, {
           result: agentResult.output,
         });
+      } else if (agentResult?.status === "blocked") {
+        // AC3: agent runtime detected missing required tool result(s); mark task blocked.
+        // No retry / no push-back for this cause; downstream tasks auto-blocked by buildTaskContext.
+        const blockedReason = agentResult.reason ?? "Agent blocked: missing required tool result";
+        taskStatuses[task.id] = { status: 'blocked', reason: blockedReason };
+        this.tracer.recordStep({
+          type: "task",
+          name: task.title,
+          status: "blocked",
+          taskId: task.id,
+          durationMs: Date.now() - taskStart,
+          details: blockedReason,
+        });
+        this.emitInfo(`Task '${task.title}' blocked: ${blockedReason}`);
       } else if (agentResult?.pushBack) {
         const pushBack = agentResult.pushBack;
         const agentId =
@@ -380,7 +396,7 @@ export class MainAgentV1 implements MainAgent {
     }
 
     } catch (err) {
-      if (!this.aborted) throw err;
+      if (!this.ctx.aborted) throw err;
     }
 
     await this.finalize(layers, results, taskStatuses);
@@ -388,11 +404,7 @@ export class MainAgentV1 implements MainAgent {
   }
 
   async abort(reason?: string): Promise<void> {
-    this.aborted = true;
-    this.abortController.abort(new Error(reason || "USER_ABORTED"));
-    if (this.currentWorkflowId) {
-      requestStop(this.currentWorkflowId);
-    }
+    this.ctx.abort(new Error(reason || "USER_ABORTED"));
     this.emitErrorRaw("Execution aborted by user", "", false);
   }
 
@@ -407,7 +419,7 @@ export class MainAgentV1 implements MainAgent {
     );
     if (!health.ok) {
       this.emitErrorRaw("Main LLM unreachable at startup", health.error, true);
-      this.aborted = true;
+      this.ctx.abort(new Error(health.error || "Main LLM unreachable at startup"));
     }
   }
 
@@ -541,7 +553,7 @@ export class MainAgentV1 implements MainAgent {
         task,
         this.workspaceData.workflows,
         this.workspaceData.agents,
-        this.abortController.signal
+        this.ctx.signal
       );
 
       if (bestFit) {
@@ -584,7 +596,7 @@ export class MainAgentV1 implements MainAgent {
     taskStatuses: Record<string, { status: string; reason?: string }>;
     taskStart?: number;
   }) {
-    if (this.aborted) return;
+    if (this.ctx.aborted) return;
 
     const start = taskStart ?? Date.now();
     // if bestFit is not null then we have decided already, bestFit could be the same task.executorId
@@ -620,7 +632,6 @@ export class MainAgentV1 implements MainAgent {
       return;
     }
 
-    this.currentWorkflowId = workflowId;
     try {
       const execution = await workflowExecutor(
         this.ctx,
@@ -629,11 +640,11 @@ export class MainAgentV1 implements MainAgent {
         this.triggerData,
         undefined,
         this.tracer,
-        task.id
+        task.id,
+        this.ctx.signal
       );
-      this.currentWorkflowId = null;
 
-      if (this.aborted) return;
+      if (this.ctx.aborted) return;
       if (execution.status === "completed" && execution.result) {
         taskStatuses[task.id] = { status: 'success' };
         const value = execution.result;
@@ -676,7 +687,7 @@ export class MainAgentV1 implements MainAgent {
           err.message,
           true
         );
-        this.aborted = true;
+        this.ctx.abort(err);
         return;
       }
       taskStatuses[task.id] = { status: 'failed', reason: (err as Error).message };
@@ -709,7 +720,7 @@ export class MainAgentV1 implements MainAgent {
         modelName: this.workspaceData.mainLLM.model.name,
       }
     );
-    return analyzeTaskCore(wrappedLLM, task, context, this.abortController.signal);
+    return analyzeTaskCore(wrappedLLM, task, context, this.ctx.signal);
   }
 
   private async createAgentPlan(
@@ -738,7 +749,7 @@ export class MainAgentV1 implements MainAgent {
         coreAnalysis,
         task,
         context,
-        this.abortController.signal
+        this.ctx.signal
       );
 
       this.emitSuccessRaw(
@@ -792,8 +803,7 @@ export class MainAgentV1 implements MainAgent {
     if (retryIteration !== undefined || correctiveSuggestions !== undefined) {
       runtime.setRetryContext(retryIteration, correctiveSuggestions);
     }
-    runtime.setAbortChecker(() => this.aborted);
-    runtime.setAbortSignal(this.abortController.signal);
+    runtime.setAbortSignal(this.ctx.signal);
     try {
       result = await runtime.run();
     } catch (e) {
@@ -821,7 +831,7 @@ export class MainAgentV1 implements MainAgent {
     let workspaceStatus: "completed" | "failed" | "partial_success" | "aborted" = "completed";
     let statusReason = "Workspace completed successfully.";
 
-    if (this.aborted) {
+    if (this.ctx.aborted) {
       workspaceStatus = "aborted";
       statusReason = "Workspace execution was aborted.";
     } else if (succeeded === 0 && (failed > 0 || blocked > 0)) {
@@ -871,7 +881,7 @@ export class MainAgentV1 implements MainAgent {
     }
 
     let exitStatus: "success" | "aborted" | "blocked" | "validation_error" = "success";
-    if (this.aborted) {
+    if (this.ctx.aborted) {
       exitStatus = "aborted";
     } else if (failed > 0 || blocked > 0) {
       exitStatus = "blocked";
@@ -1128,11 +1138,8 @@ __meta__: ${results["__meta__"]}
 
         let customMeta: Record<string, unknown> | string | null = null;
         if (results["__meta__"]) {
-          try {
-            customMeta = JSON.parse(results["__meta__"]);
-          } catch {
-            customMeta = results["__meta__"];
-          }
+          const parsedMeta = Helper.JsonParser.safeParse<Record<string, unknown>>(results["__meta__"]);
+          customMeta = parsedMeta.success ? parsedMeta.data : results["__meta__"];
         }
 
         const taskResults: Record<string, WorkspaceTaskResult> = {};
@@ -1265,7 +1272,7 @@ __meta__: ${results["__meta__"]}
       message,
       details: results,
     });
-    if (this.aborted && type != "error") return;
+    if (this.ctx.aborted && type != "error") return;
     this.ctx.send({
       type: "message",
       requestId: this.ctx.requestId,
@@ -1323,7 +1330,8 @@ __meta__: ${results["__meta__"]}
   private emitErrorRaw(
     message: string,
     err: unknown = null,
-    showError: boolean = true
+    showError: boolean = true,
+    code: CommandErrorCode = "EXECUTION_ERROR"
   ) {
     const fullMsg = `${message} ${
       showError ? (err ? String(err) : ": Unknown error") : ""
@@ -1333,7 +1341,7 @@ __meta__: ${results["__meta__"]}
       type: "error",
       requestId: this.ctx.requestId,
       commandType: "run_workspace" as const,
-      code: "EXECUTION_ERROR" as const,
+      code,
       message: fullMsg,
       timestamp: new Date().toISOString(),
     });

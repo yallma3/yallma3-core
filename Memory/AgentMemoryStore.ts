@@ -85,6 +85,9 @@ export class FileAgentMemoryStore implements AgentMemoryStore {
         const filePath = path.join(this.basePath, file);
         try {
           const data = fs.readFileSync(filePath, "utf-8");
+          // Strict JSON.parse: records are written by saveRecord (JSON.stringify),
+          // and safeParse's markdown-block extraction rejects valid records whose
+          // string values contain ``` fences.
           const parsed = JSON.parse(data) as AgentMemoryRecord;
           records.push(parsed);
         } catch {

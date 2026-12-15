@@ -1,4 +1,4 @@
-import type { LLMSpecTool, ToolCall } from "../Models/Tool";
+import type { LLMSpecTool, ToolCall, ToolCallRecord } from "../Models/Tool";
 import type { LLMMessage } from "../Models/LLM";
 
 export interface ToolExecutionOptions {
@@ -11,6 +11,47 @@ export interface ToolExecutionResult {
   result?: unknown;
   error?: string;
   durationMs?: number;
+  /** AC3: MCP returned `{ isError: true }`. `success` still true (result passed through unchanged); used for ToolCallRecord. */
+  mcpIsError?: boolean;
+}
+
+/**
+ * AC3: build a `ToolCallRecord` from a tool call + outcome. `toolFound` indicates a registered
+ * tool + executor existed. `success` requires executor ok AND not MCP `isError` AND serializable.
+ */
+export function toToolCallRecord(
+  call: ToolCall,
+  tool: LLMSpecTool | undefined,
+  outcome: ToolExecutionResult
+): ToolCallRecord {
+  const toolFound = Boolean(tool?.executor);
+  let resultSerializable = true;
+  if (outcome.success && outcome.result !== undefined) {
+    try {
+      JSON.stringify(outcome.result);
+    } catch {
+      resultSerializable = false;
+    }
+  }
+  const mcpIsError = outcome.mcpIsError === true;
+  const source: ToolCallRecord["source"] = !toolFound
+    ? "not_found"
+    : mcpIsError
+      ? "mcp_isError"
+      : !outcome.success
+        ? (outcome.error?.includes("timeout") ? "timeout" : outcome.error?.includes("aborted") ? "aborted" : "executor")
+        : "executor";
+  return {
+    callId: call.id,
+    toolName: call.name,
+    success: outcome.success && toolFound && !mcpIsError && resultSerializable,
+    error: outcome.error,
+    toolFound,
+    resultSerializable,
+    mcpIsError,
+    source,
+    at: Date.now(),
+  };
 }
 
 /**
@@ -95,6 +136,8 @@ export async function executeToolWithCancellation(
       success: true,
       result,
       durationMs: Date.now() - startTime,
+      // AC3: MCP tool returned `{ isError: true }`; pass result through unchanged but flag for ToolCallRecord
+      mcpIsError: (result as { isError?: unknown } | null)?.isError === true,
     };
   } catch (err) {
     const durationMs = Date.now() - startTime;

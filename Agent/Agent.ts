@@ -1,5 +1,6 @@
 import type { Agent } from "../Models/Agent";
 import type { AgentStep, Task, TaskPushBackSignal } from "../Models/Task";
+import type { ToolCallRecord } from "../Models/Tool";
 import { getLLMProvider } from "../LLM/LLMRunner";
 import type { LLMProvider, LLMOption } from "../Models/LLM";
 import type { ExecutionContext } from "../Execution/ExecutionContext";
@@ -7,18 +8,21 @@ import { toolExecutorAttacher } from "../Agent/Utls/ToolCallingHelper";
 import { closeMcpConnections } from "./Utls/McpUtils";
 import { Helper } from "../Utils/Helper";
 import { FileAgentMemoryStore } from "../Memory/AgentMemoryStore";
+import { hashAgent } from "../Memory/AgentHasher";
 import type { AgentMemoryStore } from "../Models/AgentMemory";
 import type { ExecutionTracer } from "../Execution/ExecutionTracer";
 
 const memoryStore: AgentMemoryStore = new FileAgentMemoryStore();
 
 export interface AgentExecutionResult {
-  status: "completed" | "failed" | "pushed_back";
+  status: "completed" | "failed" | "pushed_back" | "blocked";
   output: string;
   accepted: boolean;
   reason?: string;
   iterations: number;
   pushBack?: TaskPushBackSignal;
+  /** AC3: unresolved tool calls (issued, no matching successful result / no later successful retry). */
+  blockedToolResults?: ToolCallRecord[];
   toString(): string;
 }
 
@@ -33,200 +37,30 @@ interface FinalCheck {
   next_action?: string;
 }
 
-export class AgentRuntime {
-  private agent: Agent;
-  private task: Task;
-  private context: string = "";
-  private llm: LLMProvider;
-  private apiKey: string;
-  private maxIterations = 5;
+/**
+ * Gap #7 / plan_260620_agent_capability_memory Phase 4 Step 3: capability-tag source.
+ * Returns `[task.type.trim().toLowerCase()]` when `task.type` is a non-empty string, else `[]` (no-op).
+ */
+export function deriveCapabilityTags(task: Task): string[] {
+  const raw = task?.type;
+  const type = typeof raw === "string" ? raw.trim() : "";
+  return type ? [type.toLowerCase()] : [];
+}
 
-  /**
-   * Initializes the AgentRuntime with executor agent metadata, target task, context, and optional execution tracer.
-   */
-  constructor(
-    agent: Agent,
-    task: Task,
-    context: string,
-    workspaceKey?: string,
-    workspaceLLM?: LLMOption,
-    private tracer?: ExecutionTracer
-  ) {
-    this.agent = agent;
-    this.task = task;
-    this.context = context;
-    this.apiKey = agent.apiKey || workspaceKey || "No Key Provided";
-
-    const llmOption = agent.llm || workspaceLLM;
-    let provider = getLLMProvider(llmOption, this.apiKey);
-    if (this.tracer && llmOption) {
-      provider = this.tracer.wrapLLM(
-        provider,
-        {
-          source: "agent",
-          name: agent.name,
-          taskId: task.id,
-          action: "agent_runtime",
-        },
-        {
-          providerName: llmOption.provider,
-          modelName: llmOption.model.name,
-        }
-      );
-    }
-    this.llm = provider;
+/**
+ * AC3: a tool call is "unresolved" if it was not successful AND no later call to the same
+ * tool succeeded (no later successful retry). Returns the unresolved records.
+ */
+export function findUnresolvedToolCalls(records: ToolCallRecord[]): ToolCallRecord[] {
+  const unresolved: ToolCallRecord[] = [];
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.success) continue;
+    const laterSuccess = records.slice(i + 1).some((r) => r && r.toolName === rec.toolName && r.success);
+    if (!laterSuccess) unresolved.push(rec);
   }
-  /**
-   * Executes the agent review loop until completion or maximum iterations are reached.
-   */
-  async run(): Promise<string> {
-    console.log("CONTEXRTT", this.context);
-    let iteration = 0;
-    let output = "";
-    let feedback = "";
-
-    try {
-      while (iteration < this.maxIterations) {
-        console.log("Iteration:", iteration);
-
-        this.tracer?.recordStep({
-          type: "agent_iteration",
-          name: `${this.agent.name} (Iteration ${iteration + 1})`,
-          status: "started",
-          taskId: this.task.id,
-          details: { iteration: iteration + 1, feedback },
-        });
-
-        const prompt = this.buildPrompt(iteration, output, feedback);
-        output = await this.llm.generateText(prompt);
-        console.log(`🧠 Agent Response [${this.agent.name}]: `, output);
-
-        const reviewPrompt = this.buildReviewPrompt(output);
-        const reviewResult = await this.llm.generateText(reviewPrompt);
-        const reviewResultParsed = Helper.JsonParser.parse<Review>(reviewResult);
-        if (reviewResultParsed.task_completion_status === "complete") {
-          this.tracer?.recordStep({
-            type: "agent_iteration",
-            name: `${this.agent.name} (Iteration ${iteration + 1})`,
-            status: "success",
-            taskId: this.task.id,
-            output,
-            details: { review: reviewResultParsed },
-          });
-          break;
-        }
-        feedback = reviewResultParsed.feedback;
-
-        iteration++;
-      }
-      try { memoryStore.recordOutcome(this.agent, true); } catch { /* best-effort */ }
-      return output;
-    } catch (e) {
-      try { memoryStore.recordOutcome(this.agent, false); } catch { /* best-effort */ }
-      throw e;
-    }
-  }
-
-  private buildPrompt(
-    iteration: number,
-    previousResult: string,
-    feedback: string | Record<string, unknown>
-  ): string {
-    let intro: string;
-
-    if (iteration === 0) {
-      intro = `You are ${this.agent.name}, a ${this.agent.role}.
-
-            TASK: ${this.task.title}
-            DESCRIPTION: ${this.task.description}
-
-            Your objective is to deliver a high-quality response that meets all specified requirements.`;
-    } else {
-      // Parse feedback if it's a JSON object
-      const parsedFeedback =
-        typeof feedback === "string"
-          ? feedback
-          : JSON.stringify(feedback, null, 2);
-
-      intro = `You are ${this.agent.name}, a ${this.agent.role}. You need to improve your previous response based on detailed feedback.
-
-                TASK: ${this.task.title}
-                DESCRIPTION: ${this.task.description}
-
-                PREVIOUS RESULT:
-                ${previousResult}
-
-                DETAILED FEEDBACK:
-                ${parsedFeedback}
-
-                IMPROVEMENT INSTRUCTIONS:
-                - Address all weaknesses and missing elements identified in the feedback
-                - Implement the specific improvement suggestions provided
-                - Maintain and build upon the strengths mentioned in the feedback
-                - Ensure the response meets all accuracy and clarity standards
-                - Focus particularly on areas marked as incomplete or inadequate`;
-    }
-
-    if (this.context) {
-      intro += `Here is the input you should solve the task based on ${JSON.stringify(
-        this.context,
-        null,
-        2
-      )}`;
-    }
-
-    const completionInstructions = `
-                EXPECTED OUTPUT FORMAT: ${this.task.expectedOutput}
-
-                QUALITY STANDARDS:
-                - Ensure your response is complete, accurate, and directly addresses the task
-                - Structure your response clearly and logically
-                - Provide comprehensive coverage of all required elements
-                - Double-check that your output matches the expected format exactly
-                - If examples or specific details are requested, include them
-                - Maintain professional quality throughout your response
-
-                Deliver a polished, final-quality response that fully satisfies the task requirements.`;
-
-    return `${intro}\n${completionInstructions}`;
-  }
-  private buildReviewPrompt(response: string): string {
-    return `You are a quality reviewer. Your task is to evaluate a response against specific requirements and provide your assessment as a JSON object.
-
-        TASK NAME: ${this.task.title}
-        TASK DESCRIPTION: ${this.task.description}
-        EXPECTED OUTPUT: ${this.task.expectedOutput}
-
-        RESPONSE TO REVIEW:
-        ${response}
-
-        EVALUATION CRITERIA:
-        - VALID: Does the response directly address the core task requirements and stay on topic?
-        - COMPLETE: Does the response fully satisfy all aspects of the expected output format, content depth, and scope?
-        - ACCURACY: Is the information provided correct and reliable?
-        - CLARITY: Is the response well-structured, clear, and easy to understand?
-
-        Provide your assessment as a JSON object with this exact structure (no additional text, formatting, or code blocks):
-
-        {
-            "valid": true/false,
-            "complete": true/false,
-            "accuracy": true/false,
-            "clarity": true/false,
-            "overall_score": 0-100,
-            "feedback": {
-                "strengths": "List specific positive aspects of the response",
-                "weaknesses": "List specific issues or gaps in the response", 
-                "missing_elements": "Identify what key components are missing from the expected output",
-                "improvement_suggestions": "Provide specific, actionable recommendations for the next iteration"
-            },
-            "task_completion_status": "complete"/"needs_revision"/"inadequate"
-        }`;
-  }
-
-  agentProfile(): string {
-    return "Agents info for Main Agent to help assigning to tasks";
-  }
+  return unresolved;
 }
 
 export class Yallma3GenOneAgentRuntime {
@@ -293,21 +127,51 @@ export class Yallma3GenOneAgentRuntime {
     this.correctiveSuggestions = correctiveSuggestions;
   }
 
-  private abortChecker: (() => boolean) | null = null;
-
-  setAbortChecker(fn: () => boolean) {
-    this.abortChecker = fn;
+  /**
+   * AC3: emit `blocked` for missing required tool result(s); no fabrication, no review/follow-up,
+   * no push-back. Used both by the pre-check on returned output and the tool-loop-exhaustion edge.
+   */
+  private emitBlocked(
+    iteration: number,
+    output: string,
+    unresolved: ToolCallRecord[],
+    extra?: string
+  ): AgentExecutionResult {
+    const missing = unresolved.map((u) => u.toolName).join(", ");
+    const reason = `Missing required tool result(s): ${missing}` + (extra ? ` (${extra})` : "");
+    console.warn(`⛔ ${reason}`);
+    this.tracer?.recordStep({
+      type: "agent_iteration",
+      name: `${this.agent.name} (Iteration ${iteration + 1})`,
+      status: "blocked",
+      taskId: this.task.id,
+      output,
+      details: { reason, blockedToolResults: unresolved },
+    });
+    const blockedResult: AgentExecutionResult = {
+      status: "blocked",
+      output,
+      accepted: false,
+      reason,
+      iterations: Math.min(iteration + 1, this.maxIterations),
+      blockedToolResults: unresolved,
+      toString(): string { return this.output; },
+    };
+    try { memoryStore.recordOutcome(this.agent, false); } catch { /* best-effort */ }
+    return blockedResult;
   }
 
   private abortSignal?: AbortSignal;
 
-  /** R2: in-flight cancellation — the signal is forwarded into every generateText call. */
+  /** Unified cancellation: the signal gates between turns and cancels in-flight generateText calls. */
   setAbortSignal(signal: AbortSignal) {
     this.abortSignal = signal;
   }
 
-  private checkAbort() {
-    if (this.abortChecker?.()) throw new Error("Agent execution aborted");
+  private ensureNotAborted() {
+    if (this.abortSignal?.aborted || this.ctx.aborted) {
+      throw new Error("Agent execution aborted");
+    }
   }
 
   /**
@@ -344,13 +208,45 @@ export class Yallma3GenOneAgentRuntime {
 
         // Step 1: Agent generates output
         const prompt = this.buildPrompt(iteration, output, feedback);
-        this.checkAbort();
-        output = await this.llm.generateText(prompt, this.abortSignal);
+        this.ensureNotAborted();
+        let agentOutput: string;
+        try {
+          agentOutput = await this.llm.generateText(prompt, this.abortSignal);
+        } catch (genErr) {
+          // Cancellation always wins — never convert an abort into `blocked`.
+          if (this.abortSignal?.aborted || this.ctx.aborted) throw genErr;
+          // AC3 (exhaustion edge): tool-loop ended without satisfying required tool results
+          // (e.g. provider `Maximum tool call iterations ... exceeded`) -> `blocked`, not `failed`.
+          // Narrowly scoped: only re-map THIS provider error when tool calls are unresolved;
+          // all other errors (LLM/transport/FatalMainLLMError/etc.) propagate unchanged.
+          const isToolLoopExhaustion =
+            genErr instanceof Error &&
+            genErr.message.includes("Maximum tool call iterations") &&
+            (genErr as { name?: string }).name !== "FatalMainLLMError";
+          if (isToolLoopExhaustion && !this.ctx.aborted && !this.abortSignal?.aborted) {
+            const unresolved = findUnresolvedToolCalls(this.llm.getToolResults?.() ?? []);
+            if (unresolved.length > 0) {
+              return this.emitBlocked(iteration, output, unresolved, genErr.message);
+            }
+          }
+          throw genErr;
+        }
+        output = agentOutput;
         console.log(`🧠 Agent Response [${this.agent.name}]:\n`, output);
+
+        // AC3: pre-check for missing required tool results BEFORE review/follow-ups/acceptance.
+        // A tool call issued without a matching successful result (and no later successful retry
+        // to the same tool) means the task is `blocked` — do not fabricate, do not run review.
+        this.ensureNotAborted();
+        const toolResults = this.llm.getToolResults?.() ?? [];
+        const unresolved = findUnresolvedToolCalls(toolResults);
+        if (unresolved.length > 0 && !this.ctx.aborted && !this.abortSignal?.aborted) {
+          return this.emitBlocked(iteration, output, unresolved);
+        }
 
         // Step 2: Review the output
         const reviewPrompt = this.buildReviewPrompt(output);
-        this.checkAbort();
+        this.ensureNotAborted();
         const reviewRaw = await this.llm.generateText(reviewPrompt, this.abortSignal);
 
         const parsedReview = Helper.JsonParser.safeParse<Review>(reviewRaw);
@@ -464,6 +360,19 @@ export class Yallma3GenOneAgentRuntime {
         memoryStore.recordOutcome(this.agent, accepted);
       } catch {
         /* best-effort */
+      }
+
+      // Gap #7 / plan_260620 Phase 4 Step 3: capability-tag assignment on successful task completion.
+      // Best-effort; never changes recordOutcome, the result, or ordering. Not called on rejected/blocked/failed.
+      if (accepted) {
+        try {
+          const capabilityTags = deriveCapabilityTags(this.task);
+          if (capabilityTags.length > 0) {
+            memoryStore.addCapabilities(hashAgent(this.agent), capabilityTags);
+          }
+        } catch {
+          /* best-effort */
+        }
       }
 
       const resultObj: AgentExecutionResult = {

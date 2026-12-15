@@ -40,7 +40,8 @@ export function getLLMProvider(llmOption: LLMOption, apiKey: string) {
     case "DeepSeek":
       return new DeepSeekProvider(llmOption.model.id, apiKey);
     default:
-      return new GroqProvider(llmOption.model.id, apiKey);
+      // Never silently fall back to another provider (e.g. Groq) for an unknown/invalid name.
+      throw new Error(`Unknown LLM provider: ${String(llmOption.provider)}`);
   }
 }
 

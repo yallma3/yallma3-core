@@ -1,4 +1,4 @@
-import { executeFlowRuntime, requestStop } from "../../Workflow/runtime";
+import { executeFlowRuntime } from "../../Workflow/runtime";
 import { FatalMainLLMError } from "../../LLM/LLMRunner";
 import type { LLMSpecTool, Tool } from "../../Models/Tool";
 import type { Workflow } from "../../Models/Workflow";
@@ -144,14 +144,14 @@ export const toolExecutorAttacher = async (ctx: ExecutionContext, tools: Tool[])
         },
         executor: async (args: Record<string, unknown>, signal?: AbortSignal) => {
           const workflowInput = args.workflowInput as string;
-          // Complementary cancellation: the signal aborts in-flight node I/O,
-          // requestStop gates between nodes/layers/turns of the nested run.
-          signal?.addEventListener(
-            "abort",
-            () => requestStop(workflowID),
-            { once: true }
-          );
           const result = await workflowExecutor(ctx, workflowID, workflowInput, undefined, undefined, undefined, undefined, signal);
+          // Reject failed workflow outcomes BEFORE unwrapping completed results:
+          // returning the failure wrapper would resolve the tool call and record
+          // it as a successful tool call (ToolCallRecord.success = true), letting
+          // the AC3 pre-check pass review despite the missing workflow result.
+          if (result.status === "failed") {
+            throw new Error(result.reason || `Workflow ${workflowID} failed`);
+          }
           return result.result ?? result;
         },
       };

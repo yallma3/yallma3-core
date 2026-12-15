@@ -7,6 +7,7 @@ import type {
   NodeMetadata,
 } from "../../types/types";
 import { NodeRegistry } from "../../NodeRegistry";
+import { createLinkedTimeoutSignal } from "../../utils/abortSignal";
 import { Ollama } from "ollama";
 
 export interface AudioNode extends BaseNode {
@@ -423,11 +424,7 @@ async function processOpenAI(
     ? 'https://api.openai.com/v1/audio/translations'
     : 'https://api.openai.com/v1/audio/transcriptions';
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120000);
-
-  const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const linked = createLinkedTimeoutSignal(signal, 120000);
 
   let res: Response;
   try {
@@ -437,13 +434,11 @@ async function processOpenAI(
         'Authorization': `Bearer ${apiKey}`,
       },
       body: formData,
-      signal: controller.signal,
+      signal: linked.signal,
     });
   } finally {
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
-
-  clearTimeout(timeoutId);
 
   if (!res.ok) {
     const errorText = await res.text();
@@ -488,11 +483,7 @@ async function processGemini(
     ],
   };
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120000);
-
-  const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const linked = createLinkedTimeoutSignal(signal, 120000);
 
   let res: Response;
   try {
@@ -505,14 +496,12 @@ async function processGemini(
           "x-goog-api-key": apiKey,
         },
         body: JSON.stringify(body),
-        signal: controller.signal,
+        signal: linked.signal,
       }
     );
   } finally {
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
-
-  clearTimeout(timeoutId);
 
   if (!res.ok) throw new Error(`Gemini API error: ${res.status}`);
   
@@ -555,11 +544,7 @@ async function processGroq(
     ? 'https://api.groq.com/openai/v1/audio/translations'
     : 'https://api.groq.com/openai/v1/audio/transcriptions';
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120000);
-
-  const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const linked = createLinkedTimeoutSignal(signal, 120000);
 
   let res: Response;
   try {
@@ -569,13 +554,11 @@ async function processGroq(
         'Authorization': `Bearer ${apiKey}`,
       },
       body: formData,
-      signal: controller.signal,
+      signal: linked.signal,
     });
   } finally {
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
-
-  clearTimeout(timeoutId);
 
   if (!res.ok) {
     const errorText = await res.text();
@@ -627,24 +610,18 @@ async function processOllama(
   formData.append("model", model);
   if (prompt) formData.append("prompt", prompt);
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120000);
-
-  const onParentAbort = () => controller.abort(signal?.reason);
-  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const linked = createLinkedTimeoutSignal(signal, 120000);
 
   let res: Response;
   try {
     res = await fetch(`${baseUrl}/api/transcribe`, {
       method: "POST",
       body: formData,
-      signal: controller.signal,
+      signal: linked.signal,
     });
   } finally {
-    signal?.removeEventListener("abort", onParentAbort);
+    linked.cleanup();
   }
-
-  clearTimeout(timeoutId);
 
   if (!res.ok) {
     const errorText = await res.text();

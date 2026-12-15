@@ -13,7 +13,6 @@ const SOURCES = {
     manifest: "https://raw.githubusercontent.com/llmring/registry/main/manifest.json",
     base: "https://raw.githubusercontent.com/llmring/registry/main/",
   },
-  jnd0Scores: "https://raw.githubusercontent.com/jnd0/llm-registry/main/src/data/scores",
 };
 
 interface LlmRingModel {

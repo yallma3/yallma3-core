@@ -136,6 +136,27 @@ The application starts an HTTP server with WebSocket support. The host and port 
 - `/llm/*` - LLM management routes
 - `/mcp/*` - MCP server routes
 
+### Abort / User Interrupt (WebSocket)
+
+Cancel an in-flight run. **One workspace at a time.** Send:
+
+```json
+{ "type": "abort_workspace", "requestId": "..." }
+```
+
+Optionally include `"workspaceId"` (or `data.workspaceId`) to target the active workspace:
+
+```json
+{ "type": "abort_workspace", "requestId": "...", "workspaceId": "ws-1" }
+```
+
+- Aborts the active workspace/workflow(s) via `AbortController`/`AbortSignal` (R2); cancellation propagates to sub-agents and all LLM providers.
+- On success replies `{ "type": "workspace_aborted", ... }`.
+- **No active workspace → graceful no-op** (no `workspace_aborted`).
+- **Malformed payload** or **`workspaceId` not matching the active workspace** → `{ "type": "error", "code": "VALIDATION_ERROR", ... }`, nothing aborted.
+- Access control is **connection-level**: when `--instance-id` is set, `verifyClient` requires `x-api-key` (or `sec-websocket-protocol`) == instance id before any message (including `abort_workspace`); no additional per-action permission check.
+- For per-workflow cancel use `{ "type": "stop_workflow", "data": { "workflowId": "..." } }`.
+
 ## Project Structure
 
 ```

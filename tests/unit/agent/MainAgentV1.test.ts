@@ -15,7 +15,6 @@ vi.mock('../../../LLM/LLMRunner', () => ({
 
 vi.mock('../../../Workflow/runtime', () => ({
   executeFlowRuntime: vi.fn().mockResolvedValue({ finalResult: 'Workflow result' }),
-  requestStop: vi.fn(),
 }));
 
 vi.mock('../../../Task/TaskGraph', () => ({
@@ -50,6 +49,7 @@ vi.mock('fs/promises', () => ({
 }));
 
 import { MainAgentV1 } from '../../../Agent/Main/Versions/MainAgentV1';
+import { validateWorkspace } from '../../../Agent/Validation/WorkspaceValidator';
 import { testLLMHealth } from '../../../LLM/LLMRunner';
 import { getTaskExecutionOrderWithContext } from '../../../Task/TaskGraph';
 import { Yallma3GenOneAgentRuntime } from '../../../Agent/Agent';
@@ -76,14 +76,20 @@ const mockWorkspaceData: WorkspaceData = {
   workflows: [],
 };
 
-interface TestAgent {
-  aborted: boolean;
-}
-
 function makeContext() {
   const send = vi.fn(async () => {});
+  const abortController = new AbortController();
   const ctx: ExecutionContext = {
     requestId: 'req-1',
+    get signal() { return abortController.signal; },
+    get aborted() { return abortController.signal.aborted; },
+    abort: (reason?: unknown) => {
+      if (!abortController.signal.aborted) abortController.abort(reason);
+    },
+    onAbort: (handler: () => void) => {
+      abortController.signal.addEventListener("abort", handler, { once: true });
+      return () => abortController.signal.removeEventListener("abort", handler);
+    },
     send,
     onMessage: vi.fn(),
     onClose: vi.fn(() => () => {}),
@@ -108,14 +114,19 @@ describe('MainAgentV1 — Startup Gate 1 (Main LLM health check)', () => {
     expect(result).toEqual({});
     expect(getTaskExecutionOrderWithContext).not.toHaveBeenCalled();
 
-    // aborted flag set
-    expect((agent as unknown as TestAgent).aborted).toBe(true);
+    // ctx aborted cleanly without emitting user-abort notice
+    expect(ctx.aborted).toBe(true);
 
     // emitErrorRaw called with showError = true → the underlying error surfaces in the message
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'error',
         message: expect.stringContaining('Main LLM unreachable at startup bad api key'),
+      })
+    );
+    expect(send).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('Execution aborted by user'),
       })
     );
   });
@@ -129,7 +140,7 @@ describe('MainAgentV1 — Startup Gate 1 (Main LLM health check)', () => {
 
     // Gate 1 passed → layers were built, execution completed
     expect(getTaskExecutionOrderWithContext).toHaveBeenCalledTimes(1);
-    expect((agent as unknown as TestAgent).aborted).toBe(false);
+    expect(ctx.aborted).toBe(false);
     expect(testLLMHealth).toHaveBeenCalledWith(mockWorkspaceData.mainLLM, 'test-key');
     expect(result).toEqual({ __meta__: expect.any(String), __final__: expect.any(String) });
 
@@ -444,12 +455,10 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
     // First run pushes back to upstream task-wf; second run accepts
     let runtimeRunCount = 0;
     const mockSetRetryContext = vi.fn();
-    const mockSetAbortChecker = vi.fn();
 
     vi.mocked(Yallma3GenOneAgentRuntime).mockImplementation((() => {
       return {
         setRetryContext: mockSetRetryContext,
-        setAbortChecker: mockSetAbortChecker,
         setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           runtimeRunCount++;
@@ -588,7 +597,6 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
     vi.mocked(Yallma3GenOneAgentRuntime).mockImplementation((() => {
       return {
         setRetryContext: vi.fn(),
-        setAbortChecker: vi.fn(),
         setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           agentRunCount++;
@@ -666,12 +674,10 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
 
     let runtimeRunCount = 0;
     const mockSetRetryContext = vi.fn();
-    const mockSetAbortChecker = vi.fn();
 
     vi.mocked(Yallma3GenOneAgentRuntime).mockImplementation((() => {
       return {
         setRetryContext: mockSetRetryContext,
-        setAbortChecker: mockSetAbortChecker,
         setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           runtimeRunCount++;
@@ -793,7 +799,6 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
     vi.mocked(Yallma3GenOneAgentRuntime).mockImplementation((() => {
       return {
         setRetryContext: vi.fn(),
-        setAbortChecker: vi.fn(),
         setAbortSignal: vi.fn(),
         run: vi.fn(async () => {
           runCount++;
@@ -848,4 +853,125 @@ describe('MainAgentV1 — Push-Back and Retries Protocol', () => {
       })
     );
   });
+
+  it('threads ctx.signal into workflowExecutor during executeWorkflowTask and cancels on abort()', async () => {
+    vi.mocked(testLLMHealth).mockResolvedValue({ ok: true });
+    const { ctx } = makeContext();
+
+    const wfWorkspace: WorkspaceData = {
+      ...mockWorkspaceData,
+      workflows: [
+        {
+          id: 'wf-task-1',
+          name: 'WF Task',
+          description: '',
+          nodes: [],
+          connections: [],
+        },
+      ],
+      tasks: [
+        {
+          id: 'task-wf',
+          title: 'Workflow Task',
+          type: 'workflow',
+          description: 'Run workflow',
+          executorId: 'wf-task-1',
+          role: 'runner',
+          expectedOutput: 'done',
+          position: '0,0',
+          selected: false,
+          sockets: [],
+        } as unknown as WorkspaceData['tasks'][number],
+      ],
+    };
+
+    vi.mocked(getTaskExecutionOrderWithContext).mockReturnValue([
+      { taskId: 'task-wf', context: [] },
+    ]);
+
+    const { workflowExecutor } = await import('../../../Agent/Utls/ToolCallingHelper');
+    let capturedSignal: AbortSignal | undefined;
+    vi.mocked(workflowExecutor).mockImplementationOnce(
+      async (_ctx, _wfId, _input, _td, _bc, _tracer, _taskId, signal) => {
+        capturedSignal = signal;
+        return new Promise((resolve) => {
+          signal?.addEventListener(
+            'abort',
+            () => resolve({ status: 'failed', reason: 'Workflow aborted by user' }),
+            { once: true }
+          );
+        });
+      }
+    );
+
+    const agent = new MainAgentV1(wfWorkspace, ctx);
+    const runPromise = agent.run();
+
+    await vi.waitFor(() => expect(workflowExecutor).toHaveBeenCalledTimes(1));
+    expect(capturedSignal).toBe(ctx.signal);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await agent.abort('USER_STOP');
+    await runPromise;
+
+    expect(capturedSignal?.aborted).toBe(true);
+  });
 });
+
+describe('MainAgentV1 — workspace-schema validation error code (audit Tier-1 #5; plan_200626_workspace-validation L129)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const sentError = (send: ReturnType<typeof vi.fn>, code?: string) =>
+    send.mock.calls
+      .map((c) => c[0] as Record<string, unknown>)
+      .find((m) => m && m.type === 'error' && (code === undefined || m.code === code));
+
+  it('emits ctx.send(type:"error", code:"VALIDATION_ERROR") when validateWorkspace fails; no execution', async () => {
+    vi.mocked(validateWorkspace).mockReturnValueOnce({
+      valid: false,
+      error: { path: 'tasks[0].id', message: 'Task id is missing or empty', code: 'MISSING_FIELD' },
+    });
+    const { ctx, send } = makeContext();
+
+    const agent = new MainAgentV1(mockWorkspaceData, ctx);
+    const result = await agent.run();
+
+    expect(result).toEqual({});
+    expect(getTaskExecutionOrderWithContext).not.toHaveBeenCalled();
+
+    const err = sentError(send, 'VALIDATION_ERROR');
+    expect(err).toBeDefined();
+    expect(err).toMatchObject({
+      type: 'error',
+      commandType: 'run_workspace',
+      code: 'VALIDATION_ERROR',
+      requestId: 'req-1',
+    });
+    expect(typeof err!.message).toBe('string');
+    expect(String(err!.message)).toContain('Task id is missing or empty');
+    expect(typeof err!.timestamp).toBe('string');
+    expect(Number.isNaN(Date.parse(err!.timestamp as string))).toBe(false);
+    // no legacy shapes for this error
+    expect(err).not.toHaveProperty('data');
+  });
+
+  it('non-validation errors still use code:"EXECUTION_ERROR" (emitErrorRaw default preserved)', async () => {
+    // validation passes; Main LLM health fails -> emitErrorRaw(...) without explicit code
+    vi.mocked(validateWorkspace).mockReturnValueOnce({ valid: true });
+    vi.mocked(testLLMHealth).mockResolvedValue({ ok: false, error: 'bad api key' });
+    const { ctx, send } = makeContext();
+
+    const agent = new MainAgentV1(mockWorkspaceData, ctx);
+    const result = await agent.run();
+
+    expect(result).toEqual({});
+    const err = sentError(send, 'EXECUTION_ERROR');
+    expect(err).toBeDefined();
+    expect(err).toMatchObject({ type: 'error', commandType: 'run_workspace', code: 'EXECUTION_ERROR' });
+    // and NOT a validation error
+    expect(sentError(send, 'VALIDATION_ERROR')).toBeUndefined();
+  });
+});
+

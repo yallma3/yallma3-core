@@ -1,10 +1,11 @@
-import type { LLMSpecTool, ToolCall } from "../Models/Tool";
+import type { LLMSpecTool, ToolCall, ToolCallRecord } from "../Models/Tool";
 import { Helper } from "../Utils/Helper";
 import {
   executeToolWithCancellation,
   formatOpenAIToolMessage,
   formatClaudeToolResult,
   formatGeminiFunctionResponse,
+  toToolCallRecord,
 } from "./ToolExecutionHelper";
 import type {
   LLMMessage,
@@ -46,6 +47,7 @@ export class OpenAIProvider implements LLMProvider {
   private apiKey: string;
   private tools: LLMSpecTool[] = [];
   private lastUsage?: TokenUsage;
+  private toolResults: ToolCallRecord[] = [];
 
   supportsTools = true;
 
@@ -61,6 +63,11 @@ export class OpenAIProvider implements LLMProvider {
   /**
    * Register tools and their executor for tool-augmented reasoning
    */
+  /** AC3: tool outcomes recorded for the most recent `generateText`. */
+  getToolResults(): ToolCallRecord[] {
+    return this.toolResults;
+  }
+
   registerTools(tools: LLMSpecTool[]) {
     this.tools = tools;
   }
@@ -79,6 +86,7 @@ export class OpenAIProvider implements LLMProvider {
       const outcome = await executeToolWithCancellation(tool, call, {
         parentSignal: signal,
       });
+      this.toolResults.push(toToolCallRecord(call, tool, outcome));
       toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
@@ -90,6 +98,7 @@ export class OpenAIProvider implements LLMProvider {
    */
   async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
+    this.toolResults = [];
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
     let iteration = 0;
@@ -221,6 +230,7 @@ export class GroqProvider implements LLMProvider {
   private apiKey: string;
   private tools: LLMSpecTool[] = [];
   private lastUsage?: TokenUsage;
+  private toolResults: ToolCallRecord[] = [];
 
   supportsTools = true;
 
@@ -236,6 +246,11 @@ export class GroqProvider implements LLMProvider {
   /**
    * Register tools and their executor for tool-augmented reasoning
    */
+  /** AC3: tool outcomes recorded for the most recent `generateText`. */
+  getToolResults(): ToolCallRecord[] {
+    return this.toolResults;
+  }
+
   registerTools(tools: LLMSpecTool[]) {
     this.tools = tools;
   }
@@ -254,6 +269,7 @@ export class GroqProvider implements LLMProvider {
       const outcome = await executeToolWithCancellation(tool, call, {
         parentSignal: signal,
       });
+      this.toolResults.push(toToolCallRecord(call, tool, outcome));
       toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
@@ -265,6 +281,7 @@ export class GroqProvider implements LLMProvider {
    */
   async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
+    this.toolResults = [];
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
     let iteration = 0;
@@ -400,6 +417,7 @@ export class OpenRouterProvider implements LLMProvider {
   private apiKey: string;
   private tools: LLMSpecTool[] = [];
   private lastUsage?: TokenUsage;
+  private toolResults: ToolCallRecord[] = [];
 
   supportsTools = true;
 
@@ -415,6 +433,11 @@ export class OpenRouterProvider implements LLMProvider {
   /**
    * Register tools and their executor for tool-augmented reasoning
    */
+  /** AC3: tool outcomes recorded for the most recent `generateText`. */
+  getToolResults(): ToolCallRecord[] {
+    return this.toolResults;
+  }
+
   registerTools(tools: LLMSpecTool[]) {
     this.tools = tools;
   }
@@ -433,6 +456,7 @@ export class OpenRouterProvider implements LLMProvider {
       const outcome = await executeToolWithCancellation(tool, call, {
         parentSignal: signal,
       });
+      this.toolResults.push(toToolCallRecord(call, tool, outcome));
       toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
@@ -444,6 +468,7 @@ export class OpenRouterProvider implements LLMProvider {
    */
   async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
+    this.toolResults = [];
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
     let iteration = 0;
@@ -574,6 +599,7 @@ export class GeminiProvider implements LLMProvider {
   private apiKey: string;
   private tools: LLMSpecTool[] = [];
   private lastUsage?: TokenUsage;
+  private toolResults: ToolCallRecord[] = [];
 
   supportsTools = true;
 
@@ -589,6 +615,11 @@ export class GeminiProvider implements LLMProvider {
   /**
    * Register tools and their executor for tool-augmented reasoning
    */
+  /** AC3: tool outcomes recorded for the most recent `generateText`. */
+  getToolResults(): ToolCallRecord[] {
+    return this.toolResults;
+  }
+
   registerTools(tools: LLMSpecTool[]) {
     this.tools = tools;
   }
@@ -607,6 +638,7 @@ export class GeminiProvider implements LLMProvider {
       const outcome = await executeToolWithCancellation(tool, call, {
         parentSignal: signal,
       });
+      this.toolResults.push(toToolCallRecord(call, tool, outcome));
       toolResults.push(formatGeminiFunctionResponse(call.name, outcome));
     }
 
@@ -618,6 +650,7 @@ export class GeminiProvider implements LLMProvider {
    */
   async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
+    this.toolResults = [];
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
     let iteration = 0;
@@ -770,6 +803,7 @@ export class ClaudeProvider implements LLMProvider {
   private apiKey: string;
   private tools: LLMSpecTool[] = [];
   private lastUsage?: TokenUsage;
+  private toolResults: ToolCallRecord[] = [];
 
   supportsTools = true;
 
@@ -785,6 +819,11 @@ export class ClaudeProvider implements LLMProvider {
   /**
    * Register tools and their executor for tool-augmented reasoning
    */
+  /** AC3: tool outcomes recorded for the most recent `generateText`. */
+  getToolResults(): ToolCallRecord[] {
+    return this.toolResults;
+  }
+
   registerTools(tools: LLMSpecTool[]) {
     this.tools = tools;
   }
@@ -803,6 +842,7 @@ export class ClaudeProvider implements LLMProvider {
       const outcome = await executeToolWithCancellation(tool, call, {
         parentSignal: signal,
       });
+      this.toolResults.push(toToolCallRecord(call, tool, outcome));
       toolMessages.push({
         role: "user",
         content: [formatClaudeToolResult(call.id, outcome)],
@@ -817,6 +857,7 @@ export class ClaudeProvider implements LLMProvider {
    */
   async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
+    this.toolResults = [];
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10; // Prevent infinite loops
     let iteration = 0;
@@ -950,6 +991,7 @@ export class OllamaProvider implements LLMProvider {
   private client: Ollama;
   private tools: LLMSpecTool[] = [];
   private lastUsage?: TokenUsage;
+  private toolResults: ToolCallRecord[] = [];
 
   supportsTools = true;
 
@@ -970,6 +1012,11 @@ export class OllamaProvider implements LLMProvider {
   /**
    * Register tools and their executor for tool-augmented reasoning
    */
+  /** AC3: tool outcomes recorded for the most recent `generateText`. */
+  getToolResults(): ToolCallRecord[] {
+    return this.toolResults;
+  }
+
   registerTools(tools: LLMSpecTool[]) {
     this.tools = tools;
   }
@@ -988,6 +1035,7 @@ export class OllamaProvider implements LLMProvider {
       const outcome = await executeToolWithCancellation(tool, call, {
         parentSignal: signal,
       });
+      this.toolResults.push(toToolCallRecord(call, tool, outcome));
       toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
@@ -999,6 +1047,7 @@ export class OllamaProvider implements LLMProvider {
    */
   async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
+    this.toolResults = [];
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10;
     let iteration = 0;
@@ -1153,6 +1202,7 @@ export class DeepSeekProvider implements LLMProvider {
   private apiKey: string;
   private tools: LLMSpecTool[] = [];
   private lastUsage?: TokenUsage;
+  private toolResults: ToolCallRecord[] = [];
 
   supportsTools = true;
 
@@ -1163,6 +1213,11 @@ export class DeepSeekProvider implements LLMProvider {
 
   getLastUsage(): TokenUsage | undefined {
     return this.lastUsage;
+  }
+
+  /** AC3: tool outcomes recorded for the most recent `generateText`. */
+  getToolResults(): ToolCallRecord[] {
+    return this.toolResults;
   }
 
   registerTools(tools: LLMSpecTool[]) {
@@ -1180,6 +1235,7 @@ export class DeepSeekProvider implements LLMProvider {
       const outcome = await executeToolWithCancellation(tool, call, {
         parentSignal: signal,
       });
+      this.toolResults.push(toToolCallRecord(call, tool, outcome));
       toolMessages.push(formatOpenAIToolMessage(call.id, outcome));
     }
 
@@ -1188,6 +1244,7 @@ export class DeepSeekProvider implements LLMProvider {
 
   async generateText(prompt: string, signal?: AbortSignal): Promise<string> {
     this.lastUsage = undefined;
+    this.toolResults = [];
     let messages: LLMMessage[] = [{ role: "user", content: prompt }];
     let maxIterations = 10;
     let iteration = 0;
@@ -1310,5 +1367,3 @@ export class DeepSeekProvider implements LLMProvider {
     return { content, toolCalls, usage };
   }
 }
-
-export class DeepseekProvider extends DeepSeekProvider {}

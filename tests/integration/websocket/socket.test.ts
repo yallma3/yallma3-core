@@ -19,6 +19,7 @@ import { createGoal2WorkflowPayload } from "../../__mocks__/goal2PayloadFixtures
 // Mock dependencies
 vi.mock("../../../Workflow/runtime", () => ({
   executeFlowRuntime: vi.fn(),
+  abortWorkflowRuns: vi.fn(() => false),
 }));
 
 vi.mock("../../../Utils/Runtime", () => ({
@@ -508,6 +509,142 @@ describe("WebSocket Server", () => {
     });
   });
 
+  it("should abort active run_workflow via stop_workflow without emitting EXECUTION_ERROR", async () => {
+    const port = wss.address().port;
+    let capturedSignal: AbortSignal | undefined;
+    let finishFlow: ((val: Error) => void) | null = null;
+
+    vi.mocked(executeFlowRuntime).mockImplementationOnce(
+      (_wf, ctx) =>
+        new Promise<Error>((resolve) => {
+          capturedSignal = ctx.signal;
+          finishFlow = resolve;
+        })
+    );
+
+    return new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://localhost:${port}`);
+      const received: Array<Record<string, unknown>> = [];
+
+      ws.on("message", (data) => {
+        const message = JSON.parse(data.toString()) as Record<string, unknown>;
+        received.push(message);
+
+        if (message.type === "connected") {
+          ws.send(
+            JSON.stringify({
+              type: "run_workflow",
+              requestId: "req-run-stop",
+              data: JSON.stringify({
+                id: "wf-stop-target",
+                name: "Stoppable Workflow",
+                nodes: [],
+                connections: [],
+              }),
+            })
+          );
+
+          setTimeout(() => {
+            ws.send(
+              JSON.stringify({
+                type: "stop_workflow",
+                requestId: "req-stop-target",
+                data: { workflowId: "wf-stop-target" },
+              })
+            );
+          }, 50);
+        } else if (message.type === "workflow_stopped") {
+          expect(message.workflowId).toBe("wf-stop-target");
+          expect(message.requestId).toBe("req-stop-target");
+          expect(capturedSignal?.aborted).toBe(true);
+
+          finishFlow?.(new Error("Workflow aborted by user"));
+
+          setTimeout(() => {
+            const spuriousErrors = received.filter(
+              (m) => m.type === "error" && m.commandType === "run_workflow"
+            );
+            expect(spuriousErrors).toHaveLength(0);
+            ws.close();
+            resolve();
+          }, 50);
+        }
+      });
+
+      setTimeout(() => {
+        ws.close();
+        reject(new Error("Timed out waiting for workflow_stopped"));
+      }, 5000);
+    });
+  });
+
+  it("should abort standalone run_workflow via abort_workspace", async () => {
+    const port = wss.address().port;
+    let capturedSignal: AbortSignal | undefined;
+    let finishFlow: ((val: Error) => void) | null = null;
+
+    vi.mocked(executeFlowRuntime).mockImplementationOnce(
+      (_wf, ctx) =>
+        new Promise<Error>((resolve) => {
+          capturedSignal = ctx.signal;
+          finishFlow = resolve;
+        })
+    );
+
+    return new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`ws://localhost:${port}`);
+      const received: Array<Record<string, unknown>> = [];
+
+      ws.on("message", (data) => {
+        const message = JSON.parse(data.toString()) as Record<string, unknown>;
+        received.push(message);
+
+        if (message.type === "connected") {
+          ws.send(
+            JSON.stringify({
+              type: "run_workflow",
+              requestId: "req-run-abort-ws",
+              data: JSON.stringify({
+                id: "wf-abort-target",
+                name: "Abortable Workflow",
+                nodes: [],
+                connections: [],
+              }),
+            })
+          );
+
+          setTimeout(() => {
+            ws.send(
+              JSON.stringify({
+                type: "abort_workspace",
+                requestId: "req-abort-ws",
+              })
+            );
+          }, 50);
+        } else if (message.type === "workspace_aborted") {
+          expect(message.requestId).toBe("req-abort-ws");
+          expect(capturedSignal?.aborted).toBe(true);
+
+          finishFlow?.(new Error("Workflow aborted by user"));
+
+          setTimeout(() => {
+            const spuriousErrors = received.filter(
+              (m) => m.type === "error" && m.commandType === "run_workflow"
+            );
+            expect(spuriousErrors).toHaveLength(0);
+            ws.close();
+            resolve();
+          }, 50);
+        }
+      });
+
+      setTimeout(() => {
+        ws.close();
+        reject(new Error("Timed out waiting for workspace_aborted"));
+      }, 5000);
+    });
+  });
+
   it("should return error for register_trigger scheduled missing cronExpression", async () => {
     const port = wss.address().port;
 
@@ -726,6 +863,8 @@ describe("WebSocket Server", () => {
           ws.send("invalid json");
         } else if (message.type === "error" && connectedReceived) {
           expect(message.message).toBe("Invalid message format");
+          // plan_260609_error-signaling-websocket L80: invalid message -> code VALIDATION_ERROR
+          expect(message.code).toBe("VALIDATION_ERROR");
           ws.close();
           resolve();
         }
